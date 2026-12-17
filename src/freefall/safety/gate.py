@@ -1239,15 +1239,17 @@ def plain_line(text: str) -> bool:
 
 MAX_ARG_DEPTH = 32
 # A tool call's confirmation (describe_command) is shown whole, wrapped, or the call is refused.
-MAX_CONFIRM_CHARS = 600
+# 300 keeps the wrapped pill to about six lines at 380 pt (BuddyViews.swift ConfirmPill).
+MAX_CONFIRM_CHARS = 300
 MAX_ARG_STRINGS = 10_000
 
 
-def _strings_in(value: object) -> list[str] | None:
-    """Every string in a JSON value (keys too), for the text rules. None when
-    the value cannot be read in full (nested deeper than MAX_ARG_DEPTH, more
-    than MAX_ARG_STRINGS strings, or a type JSON does not have): the caller
-    denies, so a limit of this check never hides a deny rule."""
+def _strings_in(value: object, keys: bool = True) -> list[str] | None:
+    """Every string in a JSON value (keys too), in document order, for the
+    text rules. None when the value cannot be read in full (nested deeper
+    than MAX_ARG_DEPTH, more than MAX_ARG_STRINGS strings, or a type JSON
+    does not have): the caller denies, so a limit of this check never hides
+    a deny rule."""
     out: list[str] = []
     stack: list[tuple[object, int]] = [(value, 0)]
     while stack:
@@ -1259,11 +1261,12 @@ def _strings_in(value: object) -> list[str] | None:
             if len(out) > MAX_ARG_STRINGS:
                 return None
         elif isinstance(item, dict):
-            for k, v in item.items():
-                stack.append((k, depth + 1))
+            for k, v in reversed(list(item.items())):  # reversed onto the stack: popped in order
                 stack.append((v, depth + 1))
+                if keys:
+                    stack.append((k, depth + 1))
         elif isinstance(item, list):
-            stack.extend((v, depth + 1) for v in item)
+            stack.extend((v, depth + 1) for v in reversed(item))
         elif item is not None and not isinstance(item, (bool, int, float)):
             return None
     return out
@@ -1461,9 +1464,15 @@ class SafetyGate:
             if len(shown) > MAX_CONFIRM_CHARS or not shown.isprintable():
                 # The user must see everything that is sent: refuse rather than ask with a cut summary.
                 return Verdict("deny", f"tool call too long to show in full in a confirmation ({MAX_CONFIRM_CHARS} max)")
-            v = self.text_rules("\n".join(strings))
-            if v is not None and v.action == "deny":
-                return v
+            # One string at a time, and all of them joined both ways, so a
+            # command split over several arguments (["rm", "-rf", "/"]) is read whole.
+            values = _strings_in(cmd.args.get("arguments"), keys=False) or []
+            v = None
+            for text in ("\n".join(strings), " ".join(strings), " ".join(values), *strings):
+                got = self.text_rules(text)
+                if got is not None and got.action == "deny":
+                    return got
+                v = v or got
             return Verdict("confirm", why + (f"; {v.reason}" if v is not None else ""))
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]

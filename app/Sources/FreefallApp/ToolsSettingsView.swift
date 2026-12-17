@@ -96,7 +96,7 @@ struct ToolsSettingsView: View {
                     Text("Arguments, one per line").font(T.callout).foregroundStyle(P.ink2)
                     TextEditor(text: $argsText).font(T.mono).frame(height: 54)
                 }
-                Text("It runs as you, with only HOME and PATH from your environment: no API key is passed to it.")
+                Text("It runs as you, with HOME, PATH, SHELL, TERM, USER and LOGNAME from your environment and nothing else: no API key is passed to it. Listing its tools starts it once.")
                     .font(T.callout).foregroundStyle(P.ink3)
                 Button("Add server") {
                     model.add(name: name, command: command, args: ToolServers.splitArguments(argsText)) { ok in

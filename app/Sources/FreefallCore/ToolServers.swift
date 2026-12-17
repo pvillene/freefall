@@ -80,10 +80,10 @@ public enum ToolServers {
 
     public static let module = ["-m", "freefall.cli", "tools", "--json"]
     public static var listArguments: [String] { module + ["list"] }
-    /// "--" before the server's own arguments: one that starts with "-" is
-    /// passed to the server, never read as an option of Freefall's.
+    /// "--" first: the name, the command and every argument after it are
+    /// taken as given, even one that starts with "-" or is "--" itself.
     public static func addArguments(name: String, command: String, args: [String]) -> [String] {
-        module + ["add", name, command, "--"] + args
+        module + ["add", "--", name, command] + args
     }
     public static func removeArguments(name: String) -> [String] { module + ["remove", name] }
     public static func probeArguments(name: String) -> [String] { module + ["probe", name] }
@@ -100,7 +100,7 @@ public enum ToolServers {
 
     /// A name the brain accepts: letters, digits, - or _, at most 32.
     public static func validName(_ name: String) -> Bool {
-        !name.isEmpty && name.count <= 32 && name.unicodeScalars.allSatisfy {
+        !name.isEmpty && !name.hasPrefix("-") && name.count <= 32 && name.unicodeScalars.allSatisfy {
             CharacterSet.alphanumerics.contains($0) && $0.isASCII || $0 == "-" || $0 == "_"
         }
     }

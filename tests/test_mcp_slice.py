@@ -287,6 +287,62 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await gate().assess(fits)).action, "confirm")
 
 
+class SplitDenyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_command_split_over_arguments_is_still_denied(self):
+        for args in ({"cmd": "rm", "args": ["-rf", "/"]}, {"argv": ["sudo", "reboot"]}, {"a": {"b": "rm"}, "c": "-rf /"}):
+            v = await gate(confirm=None).assess(tool_cmd(args))
+            self.assertEqual(v.action, "deny", args)
+
+
+class StaleLaneTests(TempDir, unittest.IsolatedAsyncioTestCase):
+    async def test_a_tool_turned_off_mid_task_is_refused(self):
+        from freefall.clock import ActionTiming
+
+        log = self.tmp / "log"
+        cfg = Config()
+        cfg.data_dir = str(self.tmp)
+        store = ToolStore.in_data_dir(self.tmp)
+        store.add("fx", sys.executable, [SERVER, str(log)])
+        store.set_tool("fx", "fx_rate", enabled=True)
+        lane = ToolSource(cfg).lane()
+        await lane.ready()
+        brain = PlannerTests.make(self, ['done "ok"\n'])[0]
+        brain.tools = lane
+        timing = ActionTiming(1, 1, FX, 0, 0, 0, 0, 0)
+        self.assertFalse(brain.refuses_call(call(FX), timing, None))  # still current: allowed to ask
+        os.utime(store.path, ns=(1, 1))  # Settings changed the file (here: only its time)
+        store.set_tool("fx", "fx_rate", enabled=False)
+        timing = ActionTiming(1, 1, FX, 0, 0, 0, 0, 0)
+        self.assertTrue(brain.refuses_call(call(FX), timing, None))
+        self.assertIn("settings changed", brain.feedback[-1])
+
+
+class CliRoundTripTests(TempDir):
+    """What Settings sends (ToolServers.addArguments: `add -- NAME COMMAND ARGS...`)
+    reaches tools.json unchanged: spaces, leading dashes and a "--" meant for the server."""
+
+    def test_add_keeps_every_argument_as_given(self):
+        from freefall import cli
+
+        cfg = self.tmp / "c.toml"
+        cfg.write_text(f'data_dir = "{self.tmp}"\n')
+        argv = ["tools", "--config", str(cfg), "--json", "add", "--", "fx", "/Apps/My Tools/srv",
+                "--root", "/Users/me/My Files", "-v", "--", "--x", "a b"]
+        out = BytesIO()
+        with mock.patch("sys.stdout", new=_Text(out)):
+            code = cli.main(argv)
+        got = json.loads(out.getvalue().decode().strip().splitlines()[-1])
+        self.assertEqual(code, 0, got)
+        spec = ToolStore.in_data_dir(self.tmp).servers()["fx"]
+        self.assertEqual(spec["command"], "/Apps/My Tools/srv")
+        self.assertEqual(spec["args"], ["--root", "/Users/me/My Files", "-v", "--", "--x", "a b"])
+        # A command that starts with "-" is still the command, not an option.
+        out = BytesIO()
+        with mock.patch("sys.stdout", new=_Text(out)):
+            cli.main(["tools", "--config", str(cfg), "--json", "add", "--", "dash", "-weird", "x"])
+        self.assertEqual(ToolStore.in_data_dir(self.tmp).servers()["dash"]["command"], "-weird")
+
+
 class ParseAndShowTests(unittest.TestCase):
     def test_call_is_prose_unless_tools_are_offered(self):
         self.assertIsNone(parse_line(FX))
@@ -439,6 +495,7 @@ class LiveMappingTests(unittest.IsolatedAsyncioTestCase):
 
         session = mock.Mock()
         session.mode = mode
+        session.may_call_tools = lambda: True
         session.tool_source = _Source(_Lane(tools))
         a = LiveAgent.__new__(LiveAgent)
         a.s = session
@@ -460,6 +517,12 @@ class LiveMappingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(a.mcp_names, {"mcp__fx__rate": ("fx", "rate")})
         self.assertTrue(all(isinstance(s, ToolSpec) for s in specs))
 
+    async def test_no_tools_unless_the_session_may_call_them(self):
+        a = self.agent([_tool("fx", "rate")])
+        for may in (lambda: False, None, lambda: "yes"):
+            a.s.may_call_tools = may
+            self.assertEqual(await a._mcp_specs(), [])
+
     async def test_guide_and_no_source_offer_nothing(self):
         self.assertEqual(await self.agent([_tool("fx", "rate")], mode="guide")._mcp_specs(), [])
         a = self.agent([])
@@ -479,6 +542,9 @@ class LiveCallTests(TempDir, unittest.IsolatedAsyncioTestCase):
         cfg.data_dir = str(self.tmp)
         cfg.mcp_servers = fake_servers(self.log, enabled=("fx_rate", "charge", "boom"))
         self.s = Session(cfg)
+        # The nominal case: the owner app, with its confirmation pill (no real token: set directly).
+        self.s.owner = True
+        self.s.capabilities = {"human-confirm"}
         self.s.modes = {"dry-run", "background"}
         self.s.mode = "background"
         self.answers: list = []
@@ -562,6 +628,33 @@ class LiveCallTests(TempDir, unittest.IsolatedAsyncioTestCase):
         out = await first
         self.assertTrue(out["ok"])
         self.assertIn('"base": "A"', out["untrusted_result"])
+        self.assertEqual(len(server_log(self.log)), 1)
+
+    async def test_without_owner_and_pill_no_direct_call_is_made(self):
+        """Fail closed: not the owner, or no "human-confirm" capability (a
+        headless client answering by policy), means no tool, whatever path."""
+        for owner, caps in ((False, {"human-confirm"}), (True, set()), (False, set())):
+            self.s.owner, self.s.capabilities = owner, caps
+            self.answers = [True, True]  # a policy that would say yes: never even asked
+            out = await self.s.live_call("fx", "fx_rate", {"base": "A", "quote": "B"})
+            self.assertFalse(out["ok"])
+            self.assertIn("confirmation pill", out["error"])
+            planner = self.s.brain(planning=True)
+            self.assertIsNone(planner.tools)  # the planner gets no lane: `call` stays prose
+            self.assertIsNone(self.s.brain(tools=object()).tools)  # nor a direct brain
+        self.assertEqual(self.shown, [])
+        self.assertEqual(server_log(self.log), [])
+
+    async def test_limit_an_owner_declaring_human_confirm_is_trusted(self):
+        """The trust boundary, stated as a test: owner and "human-confirm" are
+        the client's word. A local program that starts its own brain with its
+        own token and declares the capability, then answers yes by itself, is
+        NOT blocked by the brain (it cannot authenticate a person). Only the
+        shipped clients keep that from happening (freefall-client refuses tool
+        calls without an overlay; the Rust clients never declare it)."""
+        self.answers = [True]  # no pill, no person: an automatic yes
+        out = await self.s.live_call("fx", "fx_rate", {"base": "A", "quote": "B"})
+        self.assertTrue(out["ok"])
         self.assertEqual(len(server_log(self.log)), 1)
 
     async def test_dry_run_and_guide_never_call(self):

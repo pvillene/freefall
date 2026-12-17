@@ -1501,6 +1501,8 @@ class Brain:
             why = "no tools are set up here; use the screen"
         elif self.tools.get(cmd.args["server"], cmd.args["tool"]) is None:
             why = f"{name} is not one of your tools"
+        elif not self.tools.current():
+            why = "your tool settings changed during this task; start a new task to use tools"
         elif self._tool_calls >= self.cfg.max_tool_calls:
             why = f"this task has used its {self.cfg.max_tool_calls} tool calls; go on without tools"
         else:

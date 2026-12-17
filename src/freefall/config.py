@@ -292,8 +292,8 @@ class Config:
     # Tool lane (tool_lane.py): MCP servers whose listed tools the planner may
     # call with `call NAME.TOOL {json}`. Empty: no tools, no `call` line in
     # the prompt. Each [mcp_servers.NAME] table has `command` (+ `args`,
-    # `env_vars`) or `url` (+ `bearer_token_env_var`), `enabled_tools` and,
-    # for tools that may run without asking, `read_only_tools`.
+    # `env_vars`) and `enabled_tools`; `url` (HTTP) is refused in this build.
+    # `read_only_tools` is accepted and has no effect: every call asks.
     mcp_servers: dict[str, Any] = field(default_factory=dict)
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
@@ -428,7 +428,7 @@ def _checked_mcp_servers(value: Any) -> dict[str, Any]:
     """[mcp_servers.NAME]: `command` (+ `args`, `env_vars`) for a stdio
     server (`url` for streamable HTTP is refused: not supported yet), and
     `enabled_tools`, the only tools the planner is offered. `read_only_tools`
-    names the enabled tools that may run without asking. Secrets are named
+    is accepted for compatibility and has no effect: every call asks. Secrets are named
     by environment variable; any other key (`token`, `headers`, `env`) is an
     error, so a literal secret cannot sit in the file unnoticed."""
     if not isinstance(value, dict):

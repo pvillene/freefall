@@ -8,7 +8,7 @@ import Testing
     @Test func runsTheBrainsToolsCommand() {
         #expect(ToolServers.listArguments == ["-m", "freefall.cli", "tools", "--json", "list"])
         #expect(ToolServers.addArguments(name: "fx", command: "/usr/bin/python3", args: ["-m", "srv"])
-            == ["-m", "freefall.cli", "tools", "--json", "add", "fx", "/usr/bin/python3", "--", "-m", "srv"])
+            == ["-m", "freefall.cli", "tools", "--json", "add", "--", "fx", "/usr/bin/python3", "-m", "srv"])
         #expect(ToolServers.probeArguments(name: "fx") == ["-m", "freefall.cli", "tools", "--json", "probe", "fx"])
         #expect(ToolServers.setArguments(name: "fx", tool: "rate", enabled: true).suffix(3) == ["enable", "fx", "rate"])
         #expect(ToolServers.setArguments(name: "fx", tool: "rate", enabled: false).suffix(3) == ["disable", "fx", "rate"])
@@ -24,6 +24,7 @@ import Testing
         #expect(ToolServers.validName("fx-rates_2"))
         #expect(!ToolServers.validName(""))
         #expect(!ToolServers.validName("has space"))
+        #expect(!ToolServers.validName("-h"))  // never read as an option of the brain's command
         #expect(!ToolServers.validName("café"))
         #expect(!ToolServers.validName(String(repeating: "a", count: 33)))
     }

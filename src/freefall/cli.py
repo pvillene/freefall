@@ -1407,7 +1407,7 @@ def build_parser() -> argparse.ArgumentParser:
     tools.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
     tsub = tools.add_subparsers(dest="tools_cmd")
     tsub.add_parser("list", help="show the stored servers and their enabled tools (the default)")
-    ta = tsub.add_parser("add", help="add a local (stdio) server, all tools off: freefall tools add NAME -- CMD [ARGS...]")
+    ta = tsub.add_parser("add", help="add a local (stdio) server, all tools off: freefall tools add -- NAME CMD [ARGS...]")
     ta.add_argument("name")
     ta.add_argument("command")
     ta.add_argument("args", nargs=argparse.REMAINDER)
@@ -1545,10 +1545,9 @@ def cmd_tools(args) -> int:
     try:
         match args.tools_cmd or "list":
             case "add":
-                argv = list(args.args)
-                if argv[:1] == ["--"]:
-                    argv = argv[1:]
-                store.add(args.name, args.command, argv)
+                # `add -- NAME COMMAND ARGS...`: argparse consumes that first "--", and every
+                # later word, a "--" or "-x" included, is the server's own (Freefall.app sends this form).
+                store.add(args.name, args.command, list(args.args))
             case "remove":
                 if not store.remove(args.name):
                     out.update(ok=False, error=f"no tool server named {args.name!r}")
@@ -1588,7 +1587,7 @@ def cmd_tools(args) -> int:
             hint = " (server says read-only)" if t["read_only_hint"] else ""
             print(f"  [{mark}] {t['name']}{hint}: {t['description']}")
     if not out["servers"] and out["ok"]:
-        print("no tool servers yet: freefall tools add NAME -- COMMAND [ARGS...]")
+        print("no tool servers yet: freefall tools add -- NAME COMMAND [ARGS...]")
     print("Every tool call asks you first, showing the server, the tool and the arguments.")
     return 0 if out["ok"] else 1
 

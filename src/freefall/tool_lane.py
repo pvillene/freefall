@@ -34,7 +34,7 @@ import re
 import secrets
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from .redact import error_text, redact, remember_env
 
@@ -167,6 +167,8 @@ class ToolLane:
         self.tools: dict[tuple[str, str], Tool] | None = None  # None: not listed yet
         self.errors: list[str] = []  # servers that offered nothing, and why (no secrets)
         self._lock = asyncio.Lock()
+        # False once Settings > Tools changed after this lane was built (ToolSource).
+        self.current: Callable[[], bool] = lambda: True
         for spec in servers.values():
             for env in spec.get("env_vars", []):
                 if env:
@@ -335,4 +337,10 @@ class ToolSource:
         sig = self._signature()
         if sig != self._sig:
             self._lane, self._sig = tool_lane(self.cfg), sig
+            if self._lane is not None:
+                built = sig
+                # A running task keeps its lane, but checks it is still the
+                # current one before each call (brain.refuses_call): a tool
+                # turned off in Settings mid-task is refused, not called.
+                self._lane.current = lambda: self._signature() == built
         return self._lane

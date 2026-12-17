@@ -500,6 +500,7 @@ def test_app_session_confirms_a_call_and_never_sends_the_line_to_the_client(tmp_
         async with app_client(decider="fake") as (ws, s):
             lane = ToolLane(servers(log))
             s.tool_source.lane = lambda: lane
+            s.owner, s.capabilities = True, {"human-confirm"}  # the owner app with its pill (Session.may_call_tools)
             await send(ws, "input.text.append", text="pay acct-7")
             q = await until(ws, "confirm.request")  # until() fails if a computer.commands goes out first
             assert q["summary"] == shown(CHARGE)

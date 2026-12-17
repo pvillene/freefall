@@ -908,7 +908,10 @@ class Session:
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
             # A planner gets the session's tools; direct lines (act, Insert) never call them,
             # and Live gets a lane only for its own tool call (live_call). Guide never calls.
-            tools=None if guide else (self.tool_source.lane() if planning else tools),
+            # Tool calls only for the app that started this brain (owner): its confirmation is a
+            # person's. A client that answers confirm.request by policy (freefall-client --confirm yes,
+            # the Rust clients' ConfirmPolicy) must never get a tool it could approve unseen.
+            tools=None if guide or not self.may_call_tools() else (self.tool_source.lane() if planning else tools),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1465,6 +1468,17 @@ class Session:
             finally:
                 await self.label("Listening")
 
+    def may_call_tools(self) -> bool:
+        """MCP tool calls need a person to say yes. Two conditions, both
+        required, fail closed: the client proved the owner token (it is the
+        app that started this brain; others cannot loosen settings), and it
+        declared the "human-confirm" capability (it shows confirmations on
+        its pill instead of answering them by a policy; freefall-client sends
+        it only with an overlay, the Rust clients never). Limit: both are a
+        local client's word. A program running as the user that starts its
+        own brain could claim them; no brain check can tell a person from it."""
+        return self.owner is True and "human-confirm" in self.capabilities
+
     async def live_call(self, server: str, tool: str, arguments: dict) -> dict:
         """Live tool `mcp__SERVER__TOOL`: one MCP tool call on the same path as
         the planner's `call` line. It takes the acting turn, is refused unless
@@ -1480,6 +1494,8 @@ class Session:
             self.validate_mode(self.mode)
             if self.mode == "guide":
                 return {"ok": False, "error": "Guide mode never calls tools"}
+            if not self.may_call_tools():
+                return {"ok": False, "error": "tools need the Freefall app that started this brain, with its confirmation pill"}
             lane = self.tool_source.lane()
             if lane is None:
                 return {"ok": False, "error": "no tools are set up (Settings > Tools)"}
@@ -1498,6 +1514,8 @@ class Session:
             b = self.brain(tools=lane)
             try:
                 return await b.tool_call(cmd)
+            except Exception as exc:  # e.g. AgentActing: another agent holds the acting lock
+                return {"ok": False, "error": f"not called: {type(exc).__name__}"}
             finally:
                 await self.label("Listening")
 

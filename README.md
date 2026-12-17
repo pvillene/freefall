@@ -347,7 +347,7 @@ The other direction: Freefall can call tools on local MCP servers you add, next 
 call fx.ecb_rate {"from":"GBP","to":"EUR","date":"2026-11-20"}
 ```
 
-In the app: **Settings > Tools**. Add a local server (a command and its arguments), press *List tools*, and turn on the tools you want, one by one. Every tool starts off. The brain keeps the list in `~/.freefall/tools.json` (`data_dir`); from the command line, `freefall tools add NAME -- COMMAND [ARGS...]`, `freefall tools probe NAME`, `freefall tools enable NAME TOOL`. Servers can also go in `~/.config/freefall/config.toml`; a `./freefall.toml` in a folder cannot add one, and cannot move `data_dir`.
+In the app: **Settings > Tools**. Add a local server (a command and its arguments), press *List tools*, and turn on the tools you want, one by one. Every tool starts off. The brain keeps the list in `~/.freefall/tools.json` (`data_dir`); from the command line, `freefall tools add -- NAME COMMAND [ARGS...]`, `freefall tools probe NAME`, `freefall tools enable NAME TOOL`. Servers can also go in `~/.config/freefall/config.toml`; a `./freefall.toml` in a folder cannot add one, and cannot move `data_dir`.
 
 ```toml
 [mcp_servers.files]
@@ -362,7 +362,9 @@ enabled_tools = ["search"]                # the only tools offered
 - Dry-run plans a call and never makes it. Guide never calls. Esc twice cuts a running call short.
 - A planner call ends its turn; the result comes back on the next turn as untrusted text, fenced and cut to 4,000 characters. In Live, the result is returned to the model the same way.
 - Arguments leave your computer and go to that server. Freefall writes them after looking at your screen, so add only servers you trust with what is on it.
-- Not in this build: HTTP servers (`url`), tokens kept in the Keychain, and environment variables from Settings (use `env_vars` in the config file).
+- Only the app that started the brain gets tools: a client that answers confirmations by a policy (`freefall-client --confirm yes`, the Windows and Linux clients' confirm policy) gets none, and a headless `freefall-client` refuses every tool call it is asked to confirm.
+- A tool turned off in Settings while a task runs is refused for the rest of that task.
+- Not in this build: HTTP servers (`url`), tokens kept in the Keychain, and environment variables from Settings (use `env_vars` in the config file). Listing a server's tools starts its program, in Dry-run too.
 
 ## Use any model
 

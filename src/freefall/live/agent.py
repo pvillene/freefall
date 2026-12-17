@@ -311,8 +311,9 @@ class LiveAgent:
         time (Live starts without them rather than waiting)."""
         self.mcp_names = {}
         source = getattr(self.s, "tool_source", None)
-        if source is None or getattr(self.s, "mode", None) == "guide":
-            return []
+        may = getattr(self.s, "may_call_tools", None)
+        if source is None or getattr(self.s, "mode", None) == "guide" or not (callable(may) and may() is True):
+            return []  # only a session whose confirmations a person answers (Session.may_call_tools)
         lane = source.lane()
         if lane is None:
             return []
