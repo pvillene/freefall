@@ -2,12 +2,13 @@
 
 import base64
 import math
+import time
 import uuid
 from contextlib import suppress
 from io import BytesIO
 
 from PIL import Image
-from .. import draw
+from .. import draw, mcp_trace
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
@@ -176,6 +177,7 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        asked = time.monotonic()
         approved = await s.request(
             key,
             "confirm.request",
@@ -185,6 +187,8 @@ class WireGate(SafetyGate):
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
+        if cmd.verb == "call":  # how the pill was answered: yes, no, or no answer (optional trace)
+            mcp_trace.confirm(cmd.args.get("server"), cmd.args.get("tool"), approved, asked)
         await s.label("Working")
         return approved is True
 
@@ -684,6 +688,7 @@ class SessionBrain(Brain):
         if not frame:
             return {"ok": False, "state": "not_sent", "error": "no screen frame yet"}
         self.task = "Live tool call"
+        self.live_tool_call = True  # for the optional MCP trace (mcp_trace.lane_call): not a planner call
         with self.acting():
             # Under the acting lock, on a brain made for this one call (Session.live_call):
             # no other call can see or overwrite this state or this signal.

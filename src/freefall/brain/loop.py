@@ -17,6 +17,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Callable, TextIO, Protocol
 
+from .. import mcp_trace
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
 from ..act.focus import FrontApp, bring_to_front
@@ -1538,6 +1539,7 @@ class Brain:
                 running.cancel()
                 await asyncio.gather(running, return_exceptions=True)
 
+    @mcp_trace.lane_call
     async def _call(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
         """Gate and run one tool call (`refuses_call` passed). The gate asks
         for every call, showing the server, the tool and the JSON that will

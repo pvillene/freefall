@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import draw, instant, mcp_trace
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -911,7 +911,8 @@ class Session:
             # Tool calls only for the app that started this brain (owner): its confirmation is a
             # person's. A client that answers confirm.request by policy (freefall-client --confirm yes,
             # the Rust clients' ConfirmPolicy) must never get a tool it could approve unseen.
-            tools=None if guide or not self.may_call_tools() else (self.tool_source.lane() if planning else tools),
+            # A planner task is a start: a lane whose listing failed is listed again (ToolSource.lane_for_start).
+            tools=None if guide or not self.may_call_tools() else (self._task_lane() if planning else tools),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1468,6 +1469,9 @@ class Session:
             finally:
                 await self.label("Listening")
 
+    def _task_lane(self):
+        return getattr(self.tool_source, "lane_for_start", self.tool_source.lane)()
+
     def may_call_tools(self) -> bool:
         """MCP tool calls need a person to say yes. Two conditions, both
         required, fail closed: the client proved the owner token (it is the
@@ -1479,6 +1483,7 @@ class Session:
         own brain could claim them; no brain check can tell a person from it."""
         return self.owner is True and "human-confirm" in self.capabilities
 
+    @mcp_trace.call
     async def live_call(self, server: str, tool: str, arguments: dict, sending=None) -> dict:
         """Live tool `mcp__SERVER__TOOL`: one MCP tool call on the same path as
         the planner's `call` line. It takes the acting turn, is refused unless

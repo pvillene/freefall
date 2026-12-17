@@ -32,6 +32,7 @@ import json
 import os
 import re
 import secrets
+import time
 import unicodedata
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -40,6 +41,7 @@ from typing import Any, Callable
 from .redact import error_text, redact, remember_env
 
 CONNECT_TIMEOUT_S = 10.0
+RELIST_AFTER_S = 30.0  # a lane whose listing failed for a server is rebuilt after this, at a start (ToolSource.lane_for_start)
 CALL_TIMEOUT_S = 30.0
 MAX_CALL_TIMEOUT_S = 3600  # per-server call_timeout_s cap (an agent run)
 # A call with no answer in time: its server may or may not have acted, and it is never retried.
@@ -190,6 +192,8 @@ class ToolLane:
         self.servers = servers
         self.tools: dict[tuple[str, str], Tool] | None = None  # None: not listed yet
         self.errors: list[str] = []  # servers that offered nothing, and why (no secrets)
+        self.failed: dict[str, str] = {}  # server -> "timeout" or the exception's class name, no text
+        self.failed_at: float | None = None  # monotonic time of a listing where a server failed
         self._lock = asyncio.Lock()
         # False once Settings > Tools changed after this lane was built (ToolSource).
         self.current: Callable[[], bool] = lambda: True
@@ -255,6 +259,8 @@ class ToolLane:
                     raise found
                 if isinstance(found, BaseException):
                     self.errors.append(f"tool server {server!r} is not available: {_failure(found)}")
+                    self.failed[server] = _failure_kind(found)
+                    self.failed_at = time.monotonic()
                     continue
                 for t in found:
                     tools[(server, t.name)] = t
@@ -286,6 +292,12 @@ class ToolLane:
             return f"{NO_ANSWER} {limit:.0f} s; the server may or may not have acted; not tried again", True, True
         except Exception as exc:
             return f"the call did not complete: {_failure(exc)}; the server may or may not have acted", True, False
+
+
+def _failure_kind(exc: BaseException) -> str:
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:  # anyio task groups
+        exc = exc.exceptions[0]
+    return "timeout" if isinstance(exc, TimeoutError) else type(exc).__name__
 
 
 def _failure(exc: BaseException) -> str:
@@ -368,6 +380,20 @@ class ToolSource:
 
         data_dir = getattr(self.cfg, "data_dir", "") or ""
         return ToolStore.in_data_dir(data_dir).signature() if data_dir.strip() else None
+
+    def lane_for_start(self) -> ToolLane | None:
+        """lane(), for something that starts (a Live session, a planner task).
+        A lane lists its servers once. When a server could not be listed (not
+        started yet, slow, crashed), a start gets a new lane that lists again,
+        at most every RELIST_AFTER_S: otherwise one failed listing would hide
+        that server's tools until Settings > Tools changed or the brain
+        restarted. Never during a call (Session.live_call uses lane()), so a
+        tool Live was offered is not re-listed, and maybe lost, mid-session.
+        Calls lane() with no argument, so a replaced lane() still works."""
+        failed_at = getattr(self._lane, "failed_at", None)
+        if failed_at is not None and time.monotonic() - failed_at >= RELIST_AFTER_S:
+            self._sig = object()  # matches no signature: lane() builds a new lane
+        return self.lane()
 
     def lane(self) -> ToolLane | None:
         sig = self._signature()

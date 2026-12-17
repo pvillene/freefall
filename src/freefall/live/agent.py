@@ -25,7 +25,7 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from .. import draw
+from .. import draw, mcp_trace
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
@@ -307,6 +307,8 @@ class LiveAgent:
         self.user_text = ""
         self.closed = False
         self.mcp_names: dict[str, tuple[str, str]] = {}  # Live function name -> (server, tool)
+        self.mcp_why: str | None = None  # why _mcp_specs offered nothing (mcp_trace only)
+        self.mcp_failed: dict[str, str] = {}  # servers whose listing failed: server -> kind (mcp_trace only)
         self._mcp_jobs: set[asyncio.Task] = set()  # MCP calls and their watchers: not "busy" for frames
         # Live replies of MCP calls still running in the background (backgrounded, or cancelled
         # by the model after approval), by call id: a replay gets this reply and never runs the
@@ -317,24 +319,32 @@ class LiveAgent:
         self._finished: dict[asyncio.Task, dict] = {}  # _tool task -> outcome of a call that ended as it was stopped
 
     # ---------------------------------------------------------------- lifecycle
+    @mcp_trace.offered
     async def _mcp_specs(self) -> list[ToolSpec]:
         """Live function declarations for the enabled MCP tools; none in
         Guide, without a tool source, or when the servers cannot be listed in
         time (Live starts without them rather than waiting)."""
-        self.mcp_names = {}
+        self.mcp_names, self.mcp_why, self.mcp_failed = {}, None, {}
         source = getattr(self.s, "tool_source", None)
         may = getattr(self.s, "may_call_tools", None)
         if source is None or getattr(self.s, "mode", None) == "guide" or not (callable(may) and may() is True):
-            return []  # only a session whose confirmations a person answers (Session.may_call_tools)
-        lane = source.lane()
+            # only a session whose confirmations a person answers (Session.may_call_tools)
+            guide = getattr(self.s, "mode", None) == "guide"
+            self.mcp_why = "no_source" if source is None else "guide" if guide else "not_owner"
+            return []
+        lane = getattr(source, "lane_for_start", source.lane)()  # a failed listing is retried here
         if lane is None:
+            self.mcp_why = "no_lane"
             return []
         from ..tool_lane import CONNECT_TIMEOUT_S
 
         try:
             await asyncio.wait_for(lane.ready(), CONNECT_TIMEOUT_S + 1)
         except Exception:
+            self.mcp_why = "listing"
             return []
+        self.mcp_failed = dict(getattr(lane, "failed", None) or {})
+        self.mcp_why = "none"  # why nothing is offered if no tool below is declarable (mcp_trace)
         builtin = {t.name for t in TOOLS}
         candidates: dict[str, list] = {}
         for t in lane.offered():  # enabled tools only: the lane lists nothing else
