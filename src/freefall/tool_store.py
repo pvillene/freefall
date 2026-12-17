@@ -30,6 +30,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .tool_lane import MAX_CALL_TIMEOUT_S  # one cap for config, store and lane
+
 FILE_NAME = "tools.json"
 VERSION = 1
 MAX_SERVERS = 20
@@ -37,7 +39,7 @@ MAX_ARGS = 40
 MAX_ARG_CHARS = 1000
 NAME = re.compile(r"[A-Za-z0-9_-]{1,32}")
 TOOL_NAME = re.compile(r"[A-Za-z0-9_./-]{1,128}")
-SERVER_KEYS = {"command", "args", "enabled_tools"}
+SERVER_KEYS = {"command", "args", "enabled_tools", "call_timeout_s"}
 
 
 class ToolStoreError(ValueError):
@@ -74,7 +76,13 @@ def check_server(name: str, spec: Any) -> dict[str, Any]:
     enabled = _strings(spec.get("enabled_tools", []), f"{where} enabled_tools", limit=128)
     if not all(TOOL_NAME.fullmatch(t) for t in enabled):
         raise ToolStoreError(f"{where}: a tool name uses letters, digits, _ . / or - (no wildcards)")
-    return {"command": command, "args": args, "enabled_tools": list(dict.fromkeys(enabled))}
+    out = {"command": command, "args": args, "enabled_tools": list(dict.fromkeys(enabled))}
+    if "call_timeout_s" in spec:
+        t = spec["call_timeout_s"]
+        if not isinstance(t, int) or isinstance(t, bool) or not 1 <= t <= MAX_CALL_TIMEOUT_S:
+            raise ToolStoreError(f"{where}: call_timeout_s is a whole number of seconds from 1 to {MAX_CALL_TIMEOUT_S}")
+        out["call_timeout_s"] = t
+    return out
 
 
 class ToolStore:
@@ -147,6 +155,17 @@ class ToolStore:
             return False
         self._write(servers)
         return True
+
+    def set_timeout(self, name: str, seconds: int | None) -> None:
+        """How long one call to this server may take (None: the default, 30 s)."""
+        servers = self.servers()
+        if name not in servers:
+            raise ToolStoreError(f"no tool server named {name!r}")
+        spec = {k: v for k, v in servers[name].items() if k != "call_timeout_s"}
+        if seconds is not None:
+            spec["call_timeout_s"] = seconds
+        servers[name] = check_server(name, spec)
+        self._write(servers)
 
     def set_tool(self, name: str, tool: str, *, enabled: bool) -> None:
         """Turn one tool on or off."""

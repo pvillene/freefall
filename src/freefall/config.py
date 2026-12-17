@@ -420,6 +420,7 @@ _MCP_SERVER_KEYS = {
     "bearer_token_env_var": str,
     "enabled_tools": list,
     "read_only_tools": list,
+    "call_timeout_s": int,
 }
 _NAME = r"[A-Za-z0-9_-]{1,32}"
 
@@ -441,6 +442,13 @@ def _checked_mcp_servers(value: Any) -> dict[str, Any]:
             raise ValueError(f"{where} has unknown keys: {', '.join(unknown)} (name secrets in env_vars)")
         for key, item in spec.items():
             ok = isinstance(item, str) and bool(item.strip())
+            if _MCP_SERVER_KEYS[key] is int:
+                from .tool_lane import MAX_CALL_TIMEOUT_S
+
+                ok = isinstance(item, int) and not isinstance(item, bool) and 1 <= item <= MAX_CALL_TIMEOUT_S
+                if not ok:
+                    raise ValueError(f"{where}.{key} must be a whole number of seconds from 1 to {MAX_CALL_TIMEOUT_S}")
+                continue
             if _MCP_SERVER_KEYS[key] is list:
                 ok = isinstance(item, list) and all(isinstance(i, str) and i for i in item)
             if not ok:

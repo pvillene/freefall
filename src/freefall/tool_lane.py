@@ -32,6 +32,7 @@ import json
 import os
 import re
 import secrets
+import unicodedata
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -40,6 +41,9 @@ from .redact import error_text, redact, remember_env
 
 CONNECT_TIMEOUT_S = 10.0
 CALL_TIMEOUT_S = 30.0
+MAX_CALL_TIMEOUT_S = 3600  # per-server call_timeout_s cap (an agent run)
+# A call with no answer in time: its server may or may not have acted, and it is never retried.
+NO_ANSWER = "no answer within"
 MAX_RESULT_CHARS = 4000  # of one result, in the next turn's context
 MAX_ERROR_CHARS = 500
 MAX_DESCRIPTION_CHARS = 160
@@ -137,12 +141,32 @@ def labels(arguments: object) -> list[str]:
 
 
 def wrap(name: str, text: str, error: bool = False) -> str:
-    """A tool result (or error) as a fenced, capped, untrusted block. The
-    fence id is random per result and `<<<` / `>>>` are taken out of the text,
-    so the text can neither close its block nor open another."""
+    """A tool result (or error) as a fenced, capped block marked untrusted.
+    The fence id is random per result and `<<<` / `>>>` are taken out of the
+    text before the cap, so the text cannot write a matching mark and the
+    block is never longer than the cap plus its header. A marker for the
+    model only: see the note on the character filter below."""
     limit = MAX_ERROR_CHARS if error else MAX_RESULT_CHARS
+    # Lossy on purpose: control, format, surrogate, private-use and unassigned
+    # characters (Cc, Cf, Cs, Co, Cn; e.g. bidi overrides, zero-width spaces,
+    # but also the ZWJ in emoji sequences and private-use glyphs) become U+FFFD.
+    # This reduces some display tricks; it does not stop them all, and it does
+    # nothing against instructions written in plain text. The fence is a marker
+    # for the model, not a security boundary. The main protection is that every
+    # call, including one a result talks the model into, asks the client first;
+    # that holds only as far as that client is honest: the brain cannot verify
+    # that a person answers (owner + "human-confirm" are the client's own word,
+    # Session.may_call_tools).
+    text = "".join(
+        ch if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn") else "\ufffd"
+        for ch in text
+    )
+    # Every run of 2+ angle brackets is spaced out ("a << b" reads "a < < b", a documented
+    # loss), before the cut so the cap holds: no "<<<" or ">>>" can be rebuilt from a longer
+    # run, as str.replace("<<<", ...) would leave in "<<<<<".
+    text = re.sub(r"<{2,}|>{2,}", lambda m: " ".join(m.group()), text)
     more = len(text) - limit
-    body = text[:limit].replace("<<<", "< < <").replace(">>>", "> > >")
+    body = text[:limit]  # the closing mark comes after a line break: a cut run cannot join it
     if more > 0:
         body += f"\n[cut: {more} more characters]"
     fence = secrets.token_hex(4)
@@ -173,6 +197,13 @@ class ToolLane:
             for env in spec.get("env_vars", []):
                 if env:
                     remember_env(env)  # its value is scrubbed from errors
+
+    def call_timeout(self, server: str) -> float:
+        """Seconds one call may take: `call_timeout_s` for the server (an
+        agent server works for minutes), else CALL_TIMEOUT_S."""
+        value = self.servers[server].get("call_timeout_s", CALL_TIMEOUT_S)
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and 1 <= value <= MAX_CALL_TIMEOUT_S
+        return float(value) if ok else CALL_TIMEOUT_S
 
     def environment(self, server: str) -> dict[str, str]:
         from mcp.client.stdio import get_default_environment
@@ -239,17 +270,22 @@ class ToolLane:
     def offered(self) -> list[Tool]:
         return list((self.tools or {}).values())
 
-    async def call(self, tool: Tool, arguments: dict[str, Any]) -> tuple[str, bool]:
-        """Run one call. Returns (text, failed); a failure is text for the
-        planner (the server's error, a timeout, a server that is gone)."""
+    async def call(self, tool: Tool, arguments: dict[str, Any]) -> tuple[str, bool, bool]:
+        """Run one call. Returns (text, failed, timed_out); a failure is text
+        for the planner (the server's error, a timeout, a server that is gone).
+        `timed_out` is set here only, never read from the server's text."""
         try:
-            async with asyncio.timeout(CALL_TIMEOUT_S):
+            async with asyncio.timeout(self.call_timeout(tool.server)):
                 async with self._session(tool.server) as session:
                     result = await session.call_tool(tool.name, arguments)
             # A server can echo the token it was sent ("invalid key sk-..."): never on to the model or the log.
-            return redact(result_text(result)), bool(result.isError)
+            return redact(result_text(result)), bool(result.isError), False
+        except TimeoutError:
+            # The connection is closed here: a late answer is never read, and nothing retries.
+            limit = self.call_timeout(tool.server)
+            return f"{NO_ANSWER} {limit:.0f} s; the server may or may not have acted; not tried again", True, True
         except Exception as exc:
-            return f"the call did not complete: {_failure(exc)}", True
+            return f"the call did not complete: {_failure(exc)}; the server may or may not have acted", True, False
 
 
 def _failure(exc: BaseException) -> str:

@@ -401,6 +401,9 @@ class Brain:
         self.tools = tools
         self.tool_output: list[str] = []  # fenced results of the last turn's call, for the next context
         self.last_call: dict | None = None  # the outcome of the latest `call` this brain gated (_call)
+        # Called when a confirmed call is approved and its send is planned: proof of the
+        # user's yes only, never that it was sent, received or started by the server.
+        self.tool_sending: Callable[[], None] | None = None
         self._tool_calls = 0
         # (reason, brain time the hold was reported) while the client holds
         # screen frames, else None (server/session.py). No turn plans on, and
@@ -1546,7 +1549,8 @@ class Brain:
         name = f"{tool.server}.{tool.name}"
         # This call's own outcome (Live reads it): reset first, so nothing
         # from an earlier call can read as this one's result.
-        self.last_call = {"ran": False, "failed": None, "status": "not run", "result": None}
+        # States: not_sent, sending, answered, failed, timed_out, cut (see tool_lane.py).
+        self.last_call = {"state": "not_sent", "status": "not run", "result": None}
         # Seam for screen redaction: a label such as [EMAIL_1] stands for a
         # value the model never saw; the confirmation names it.
         hidden = labels(a["arguments"])
@@ -1578,6 +1582,9 @@ class Brain:
             self.feedback.append(f"{name} was not called (dry-run), so it has no result. Go on with the task.")
         else:
             start = time.monotonic()
+            self.last_call["state"] = "sending"
+            if self.tool_sending is not None:
+                self.tool_sending()
             try:
                 # Esc twice or a stop drops the call. An interrupt (a replan,
                 # the user's hand on the mouse) does not: the call touches
@@ -1589,19 +1596,21 @@ class Brain:
                 self._log("tool_call", **record, verdict=verdict.action, status="stopped while running")
                 raise
             if not finished:
+                self.last_call = {"state": "cut", "status": "stopped while running", "result": None}
                 # The server may already have acted on it, so say so.
                 self._log("tool_call", **record, verdict=verdict.action, status="stopped while running")
                 self.confirmed.append(f"{cmd.as_written} (stopped while running: it may or may not have happened)")
                 self.print(f"  STOPPED {cmd.raw}: the call was cut off; its server may still have run it")
                 self._finish_timing(timing)
                 return
-            text, failed = value
+            text, failed, timed_out = value
             timing.extra["tool_ms"] = round(1000 * (time.monotonic() - start), 1)
             chars = len(text)
             fenced = wrap(name, text, failed)
             self.tool_output.append(fenced)
             status = "tool error, see below" if failed else "ok, result below"
-            self.last_call = {"ran": True, "failed": failed, "status": status, "result": fenced}
+            state = "timed_out" if timed_out else ("failed" if failed else "answered")  # the lane's flag, not text
+            self.last_call = {"state": state, "status": status, "result": fenced}
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self.print(
             f"  tool {name}: {status} | gate: {verdict.action}" + (f" [{verdict.reason}]" if verdict.reason else "")

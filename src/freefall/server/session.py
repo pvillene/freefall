@@ -1479,7 +1479,7 @@ class Session:
         own brain could claim them; no brain check can tell a person from it."""
         return self.owner is True and "human-confirm" in self.capabilities
 
-    async def live_call(self, server: str, tool: str, arguments: dict) -> dict:
+    async def live_call(self, server: str, tool: str, arguments: dict, sending=None) -> dict:
         """Live tool `mcp__SERVER__TOOL`: one MCP tool call on the same path as
         the planner's `call` line. It takes the acting turn, is refused unless
         the tool is enabled, and asks the user through the safety gate with
@@ -1490,32 +1490,37 @@ class Session:
 
         with self.live_turn() as held:
             if not held:
-                return {"ok": False, "error": "busy: another action is running (task stop to cancel it)"}
+                return {"ok": False, "state": "not_sent", "error": "busy: another action is running (task stop to cancel it)"}
             self.validate_mode(self.mode)
             if self.mode == "guide":
-                return {"ok": False, "error": "Guide mode never calls tools"}
+                return {"ok": False, "state": "not_sent", "error": "Guide mode never calls tools"}
             if not self.may_call_tools():
-                return {"ok": False, "error": "tools need the Freefall app that started this brain, with its confirmation pill"}
+                return {"ok": False, "state": "not_sent", "error": "tools need the Freefall app that started this brain, with its confirmation pill"}
             lane = self.tool_source.lane()
             if lane is None:
-                return {"ok": False, "error": "no tools are set up (Settings > Tools)"}
+                return {"ok": False, "state": "not_sent", "error": "no tools are set up (Settings > Tools)"}
             await lane.ready()  # lists the servers once per lane (LiveAgent.start did it already)
             if lane.get(server, tool) is None:
-                return {"ok": False, "error": f"{server}.{tool} is not one of your enabled tools"}
+                return {"ok": False, "state": "not_sent", "error": f"{server}.{tool} is not one of your enabled tools"}
             try:
                 text = json.dumps(arguments if isinstance(arguments, dict) else None, ensure_ascii=False)
             except (TypeError, ValueError):
                 text = "null"
             cmd = _call_line("call", f"{server}.{tool} {text}", f"call {server}.{tool} {text}", 0)
             if not isinstance(cmd, Command):
-                return {"ok": False, "error": f"invalid tool call: {getattr(cmd, 'reason', 'bad arguments')}"}
+                return {"ok": False, "state": "not_sent", "error": f"invalid tool call: {getattr(cmd, 'reason', 'bad arguments')}"}
             if self.frames_held is not None:
-                return {"ok": False, "error": self.held_message()}
+                return {"ok": False, "state": "not_sent", "error": self.held_message()}
             b = self.brain(tools=lane)
             try:
-                return await b.tool_call(cmd)
-            except Exception as exc:  # e.g. AgentActing: another agent holds the acting lock
-                return {"ok": False, "error": f"not called: {type(exc).__name__}"}
+                return await b.tool_call(cmd, sending=sending)
+            except Exception as exc:  # e.g. AgentActing (before the gate), or an error after the send
+                from .dispatch import live_reply
+
+                outcome = getattr(b, "last_call", None) or {"state": "not_sent"}
+                if outcome.get("state") == "not_sent":
+                    return {"ok": False, "state": "not_sent", "error": f"not sent: {type(exc).__name__}"}
+                return live_reply(outcome, f"{type(exc).__name__} on this side")
             finally:
                 await self.label("Listening")
 

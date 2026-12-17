@@ -1419,6 +1419,9 @@ def build_parser() -> argparse.ArgumentParser:
         tt = tsub.add_parser(verb, help=what)
         tt.add_argument("name")
         tt.add_argument("tool")
+    tt = tsub.add_parser("timeout", help="seconds one call to a server may take (1-3600; 0: the 30 s default)")
+    tt.add_argument("name")
+    tt.add_argument("seconds", type=int)
     tools.set_defaults(func=cmd_tools)
     return p
 
@@ -1551,6 +1554,8 @@ def cmd_tools(args) -> int:
             case "remove":
                 if not store.remove(args.name):
                     out.update(ok=False, error=f"no tool server named {args.name!r}")
+            case "timeout":
+                store.set_timeout(args.name, args.seconds or None)
             case "enable":
                 store.set_tool(args.name, args.tool, enabled=True)
             case "disable":

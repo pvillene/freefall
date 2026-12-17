@@ -201,6 +201,29 @@ class WireGate(SafetyGate):
         return await super().finalize(cmd, v)
 
 
+UNKNOWN = "the server may or may not have acted on it; it is not tried again"
+
+
+def live_reply(outcome: dict, status: str) -> dict:
+    """The Live tool reply for one call's outcome (Brain.last_call). Honest
+    about what is known: only `answered` means the server answered; a cut,
+    a timeout or a failure says the server may or may not have acted."""
+    state = outcome.get("state", "not_sent")
+    out = {"ok": state == "answered", "state": state, "status": status}
+    if outcome.get("result"):
+        out["untrusted_result"] = outcome["result"]
+    if state == "not_sent":
+        out["error"] = f"not sent: {status}"
+    elif state == "sending":
+        # Approved and its send planned, then no outcome recorded (an error on this side).
+        out["error"] = f"approved, outcome unknown; {UNKNOWN}"
+    elif state == "cut":
+        out["error"] = f"stopped on this side while waiting for the server; {UNKNOWN}"
+    elif state in ("failed", "timed_out"):
+        out["error"] = f"{state.replace('_', ' ')}; {UNKNOWN}"
+    return out
+
+
 class DryRunOnly(ValueError):
     """A scripted (fake:) planner asked to act outside dry-run."""
 
@@ -652,24 +675,25 @@ class SessionBrain(Brain):
                 await self._let_go_bounded("direct commands ended")
         return self.confirmed
 
-    async def tool_call(self, cmd):
+    async def tool_call(self, cmd, sending=None):
         """One `call` line from Live (Session.live_call), through the same
         _dispatch as the planner's: the allowlist (refuses_call), the gate's
         confirmation with server, tool and arguments, Dry-run, Esc twice.
         Returns the Live tool reply; the result only as fenced untrusted text."""
         frame = self.ring.newest()
         if not frame:
-            return {"ok": False, "error": "no screen frame yet"}
+            return {"ok": False, "state": "not_sent", "error": "no screen frame yet"}
         self.task = "Live tool call"
-        self.last_call = None
         with self.acting():
+            # Under the acting lock, on a brain made for this one call (Session.live_call):
+            # no other call can see or overwrite this state or this signal.
+            self.last_call = None
+            self.tool_sending = sending  # Live: approved, send planned (not proof of any send)
             t = self.clock.now()
             await self._dispatch(cmd, ActionTiming(1, 1, cmd.raw, frame.t, t, t, t, t), frame)
-        outcome = self.last_call  # set by this call's _call only (None: refused before the gate)
+        outcome = self.last_call or {"state": "not_sent"}  # this call's own (None: refused before the gate)
         status = self.confirmed[-1] if self.confirmed else f"{cmd.raw} (not run)"
-        if outcome is not None and outcome["ran"]:
-            return {"ok": not outcome["failed"], "status": status, "untrusted_result": outcome["result"]}
-        return {"ok": False, "status": status, "error": f"not called: {status}"}
+        return live_reply(outcome, status)
 
     async def _release_after_stalled_move(self):
         """The move back stalled: send `release mouse` without waiting for
