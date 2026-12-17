@@ -1,0 +1,19 @@
+{
+  "name": "@freefall/agent-graph-contract",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Data contract for agent activity (events -> snapshot). No runtime dependencies, no I/O.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./schema/agent-graph-events.v0.schema.json",
+    "./fixtures/*": "./fixtures/*"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test --experimental-strip-types test/"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

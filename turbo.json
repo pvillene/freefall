@@ -1,0 +1,30 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "ui": "stream",
+  "globalPassThroughEnv": [
+    "TMPDIR",
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "DEVELOPER_DIR",
+    "SDKROOT",
+    "UV_*",
+    "PIP_*",
+    "FREEFALL_*",
+    "TURBO_TELEMETRY_DISABLED"
+  ],
+  "tasks": {
+    "typecheck": { "dependsOn": ["^typecheck"], "outputs": [] },
+    "test": { "dependsOn": ["^typecheck"], "outputs": [] },
+    "build": { "dependsOn": ["^build", "typecheck"], "outputs": ["dist/**"] },
+    "dev": { "cache": false, "persistent": true },
+
+    "//#native:venv": { "cache": false },
+    "//#brain:test": { "dependsOn": ["//#native:venv"], "cache": false },
+    "//#schema:check": { "dependsOn": ["//#native:venv"], "cache": false },
+    "//#macos:test": { "cache": false },
+    "//#protocol:test": { "dependsOn": ["//#native:venv"], "cache": false },
+    "//#clients:test": { "dependsOn": ["//#native:venv"], "cache": false },
+    "//#tree:check": { "cache": false }
+  }
+}
