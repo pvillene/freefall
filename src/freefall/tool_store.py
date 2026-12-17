@@ -1,0 +1,161 @@
+"""The MCP tool servers Settings > Tools manages: <data_dir>/tools.json.
+
+Freefall.app never writes this file itself. Like per-app notes
+(app_notes.py), it runs `freefall tools --json ...` (cli.py) and shows what
+the brain answers, so the brain owns the format and its checks.
+
+    {"version": 1, "servers": {"NAME": {"command": "...", "args": [...],
+     "enabled_tools": [...]}}}
+
+- A server is added with no tool enabled: it offers nothing until the user
+  turns tools on one by one.
+- There is no "don't ask" mark: every call of every enabled tool asks
+  first (safety/gate.py), whatever the server says about the tool.
+- Stdio servers only in this build. A `url` (streamable HTTP) server, a
+  token or environment variables cannot be stored here; `[mcp_servers]` in
+  the user config file stays the place for anything else.
+- The file lives in data_dir, which a cloned repo's config cannot move
+  (config.CWD_CONFIG_UNTRUSTED), so a folder you run Freefall in cannot
+  start programs or turn tools on.
+- Any problem with the file (unreadable, bad JSON, a bad entry) means no tool
+  from it at all: it fails closed, and `errors()` says why.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Any
+
+FILE_NAME = "tools.json"
+VERSION = 1
+MAX_SERVERS = 20
+MAX_ARGS = 40
+MAX_ARG_CHARS = 1000
+NAME = re.compile(r"[A-Za-z0-9_-]{1,32}")
+TOOL_NAME = re.compile(r"[A-Za-z0-9_./-]{1,128}")
+SERVER_KEYS = {"command", "args", "enabled_tools"}
+
+
+class ToolStoreError(ValueError):
+    """The file or a change to it is not valid; the message is for the user."""
+
+
+def _strings(value: Any, where: str, *, limit: int = MAX_ARG_CHARS) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(v, str) and v and len(v) <= limit for v in value):
+        raise ToolStoreError(f"{where} must be a list of non-empty strings")
+    if any("\x00" in v or "\n" in v or "\r" in v for v in value):
+        raise ToolStoreError(f"{where} must not contain line breaks or NUL characters")
+    return list(value)
+
+
+def check_server(name: str, spec: Any) -> dict[str, Any]:
+    """One stored server, checked; returns a clean copy."""
+    where = f"tool server {name!r}"
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        raise ToolStoreError("a tool server name uses letters, digits, - or _ (at most 32)")
+    if not isinstance(spec, dict):
+        raise ToolStoreError(f"{where} must be an object")
+    if "url" in spec:
+        raise ToolStoreError(f"{where}: HTTP servers are not supported yet; add a local (stdio) command")
+    if unknown := sorted(set(spec) - SERVER_KEYS):
+        raise ToolStoreError(f"{where} has unknown keys: {', '.join(unknown)}")
+    command = spec.get("command")
+    if not isinstance(command, str) or not command.strip() or len(command) > MAX_ARG_CHARS:
+        raise ToolStoreError(f"{where} needs a command")
+    if "\x00" in command or "\n" in command or "\r" in command:
+        raise ToolStoreError(f"{where}: the command must be one line")
+    args = _strings(spec.get("args", []), f"{where} args")
+    if len(args) > MAX_ARGS:
+        raise ToolStoreError(f"{where} has more than {MAX_ARGS} arguments")
+    enabled = _strings(spec.get("enabled_tools", []), f"{where} enabled_tools", limit=128)
+    if not all(TOOL_NAME.fullmatch(t) for t in enabled):
+        raise ToolStoreError(f"{where}: a tool name uses letters, digits, _ . / or - (no wildcards)")
+    return {"command": command, "args": args, "enabled_tools": list(dict.fromkeys(enabled))}
+
+
+class ToolStore:
+    def __init__(self, path: str | Path):
+        self.path = Path(path).expanduser()
+
+    @classmethod
+    def in_data_dir(cls, data_dir: str | Path) -> ToolStore:
+        return cls(Path(data_dir).expanduser() / FILE_NAME)
+
+    # ------------------------------------------------------------------ read
+    def servers(self) -> dict[str, dict[str, Any]]:
+        """Every stored server (enabled tools or not); raises ToolStoreError."""
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise ToolStoreError(f"{self.path} cannot be read: {type(exc).__name__}") from None
+        if not isinstance(raw, dict) or raw.get("version") != VERSION or not isinstance(raw.get("servers"), dict):
+            raise ToolStoreError(f"{self.path} is not a Freefall tools file (version {VERSION})")
+        if len(raw["servers"]) > MAX_SERVERS:
+            raise ToolStoreError(f"{self.path} lists more than {MAX_SERVERS} servers")
+        return {name: check_server(name, spec) for name, spec in raw["servers"].items()}
+
+    def offered(self) -> tuple[dict[str, dict[str, Any]], list[str]]:
+        """(servers with at least one enabled tool, problems). Fails closed:
+        any problem with the file offers no server from it."""
+        try:
+            servers = self.servers()
+        except ToolStoreError as exc:
+            return {}, [str(exc)]
+        return {n: s for n, s in servers.items() if s["enabled_tools"]}, []
+
+    def signature(self) -> tuple[int, int] | None:
+        """Changes when the file does (mtime, size); None when there is none."""
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    # ----------------------------------------------------------------- write
+    def _write(self, servers: dict[str, dict[str, Any]]) -> None:
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        data = json.dumps({"version": VERSION, "servers": servers}, indent=2, ensure_ascii=False) + "\n"
+        fd, tmp = tempfile.mkstemp(prefix=".tools-", suffix=".json", dir=self.path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(data)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    def add(self, name: str, command: str, args: list[str]) -> dict[str, Any]:
+        """Add a server with no tool enabled, or replace its command (its
+        tools are then turned off again: a new program is not the old one)."""
+        servers = self.servers()
+        if name not in servers and len(servers) >= MAX_SERVERS:
+            raise ToolStoreError(f"at most {MAX_SERVERS} tool servers")
+        servers[name] = check_server(name, {"command": command, "args": list(args)})
+        self._write(servers)
+        return servers[name]
+
+    def remove(self, name: str) -> bool:
+        servers = self.servers()
+        if servers.pop(name, None) is None:
+            return False
+        self._write(servers)
+        return True
+
+    def set_tool(self, name: str, tool: str, *, enabled: bool) -> None:
+        """Turn one tool on or off."""
+        servers = self.servers()
+        if name not in servers:
+            raise ToolStoreError(f"no tool server named {name!r}")
+        if not TOOL_NAME.fullmatch(tool or ""):
+            raise ToolStoreError("a tool name uses letters, digits, _ . / or - (no wildcards)")
+        spec = servers[name]
+        on = [t for t in spec["enabled_tools"] if t != tool] + ([tool] if enabled else [])
+        servers[name] = check_server(name, {**spec, "enabled_tools": on})
+        self._write(servers)

@@ -25,7 +25,7 @@ from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
-from ..tool_lane import tool_lane
+from ..tool_lane import ToolSource
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
@@ -324,7 +324,9 @@ class Session:
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
-        self.tools = tool_lane(cfg)  # the planner's MCP tools (tool_lane.py); None unless configured
+        # MCP tools (tool_lane.py): [mcp_servers] in the user config and Settings > Tools
+        # (<data_dir>/tools.json). Rebuilt when that file changes; None unless configured.
+        self.tool_source = ToolSource(cfg)
         # Acting modes: earlier tasks and how they ended, oldest first, so
         # "make it bigger" or "go back to the game" means something. Part of
         # the user's Memory: kept only while memory is on (memory.set with
@@ -874,9 +876,10 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
+    def brain(self, provider=None, decider=None, planning=False, model=None, tools=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
-        model: a provider object to use instead of building one (instant commands)."""
+        model: a provider object to use instead of building one (instant commands).
+        tools: a tool lane for a direct brain (live_call); a planner gets the session's."""
         cfg = self.cfg
         if model is None:
             decision = get_decider(decider or cfg.decider, cfg)
@@ -903,8 +906,9 @@ class Session:
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
-            # Only a planner gets tools: direct lines (act, Live, Insert) never call them.
-            tools=self.tools if planning else None,
+            # A planner gets the session's tools; direct lines (act, Insert) never call them,
+            # and Live gets a lane only for its own tool call (live_call). Guide never calls.
+            tools=None if guide else (self.tool_source.lane() if planning else tools),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1458,6 +1462,42 @@ class Session:
             await self.fresh()
             try:
                 return await self.brain().raw(lines)
+            finally:
+                await self.label("Listening")
+
+    async def live_call(self, server: str, tool: str, arguments: dict) -> dict:
+        """Live tool `mcp__SERVER__TOOL`: one MCP tool call on the same path as
+        the planner's `call` line. It takes the acting turn, is refused unless
+        the tool is enabled, and asks the user through the safety gate with
+        the server, the tool and the arguments (a no, a timeout or no answer
+        means no call). Dry-run plans it and never calls; Guide never calls.
+        The result comes back fenced, as untrusted text."""
+        from ..commands import Command, _call_line
+
+        with self.live_turn() as held:
+            if not held:
+                return {"ok": False, "error": "busy: another action is running (task stop to cancel it)"}
+            self.validate_mode(self.mode)
+            if self.mode == "guide":
+                return {"ok": False, "error": "Guide mode never calls tools"}
+            lane = self.tool_source.lane()
+            if lane is None:
+                return {"ok": False, "error": "no tools are set up (Settings > Tools)"}
+            await lane.ready()  # lists the servers once per lane (LiveAgent.start did it already)
+            if lane.get(server, tool) is None:
+                return {"ok": False, "error": f"{server}.{tool} is not one of your enabled tools"}
+            try:
+                text = json.dumps(arguments if isinstance(arguments, dict) else None, ensure_ascii=False)
+            except (TypeError, ValueError):
+                text = "null"
+            cmd = _call_line("call", f"{server}.{tool} {text}", f"call {server}.{tool} {text}", 0)
+            if not isinstance(cmd, Command):
+                return {"ok": False, "error": f"invalid tool call: {getattr(cmd, 'reason', 'bad arguments')}"}
+            if self.frames_held is not None:
+                return {"ok": False, "error": self.held_message()}
+            b = self.brain(tools=lane)
+            try:
+                return await b.tool_call(cmd)
             finally:
                 await self.label("Listening")
 

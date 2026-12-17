@@ -197,6 +197,11 @@ def element_text(cmd: "Command") -> str:
 def describe_command(cmd: "Command") -> str:
     """The line plus what an element id stands for, for the confirmation pill
     and logs: `press #12 (button "Send")`."""
+    if cmd.verb == "call":
+        # A tool call names all three, as sent: the arguments are the exact JSON.
+        a = cmd.args
+        sent = json.dumps(a.get("arguments"), ensure_ascii=False, separators=(",", ":"))
+        return f"MCP tool call: server {a.get('server')}, tool {a.get('tool')}, arguments {sent}"
     what = element_text(cmd)
     return f"{cmd.raw} ({what})" if what else cmd.raw
 

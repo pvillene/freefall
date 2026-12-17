@@ -426,7 +426,7 @@ _NAME = r"[A-Za-z0-9_-]{1,32}"
 
 def _checked_mcp_servers(value: Any) -> dict[str, Any]:
     """[mcp_servers.NAME]: `command` (+ `args`, `env_vars`) for a stdio
-    server, or `url` (+ `bearer_token_env_var`) for streamable HTTP, and
+    server (`url` for streamable HTTP is refused: not supported yet), and
     `enabled_tools`, the only tools the planner is offered. `read_only_tools`
     names the enabled tools that may run without asking. Secrets are named
     by environment variable; any other key (`token`, `headers`, `env`) is an
@@ -438,7 +438,7 @@ def _checked_mcp_servers(value: Any) -> dict[str, Any]:
         if not re.fullmatch(_NAME, name) or not isinstance(spec, dict):
             raise ValueError(f"{where} must be a table named with letters, digits, - or _ (at most 32)")
         if unknown := sorted(set(spec) - set(_MCP_SERVER_KEYS)):
-            raise ValueError(f"{where} has unknown keys: {', '.join(unknown)} (secrets go in bearer_token_env_var)")
+            raise ValueError(f"{where} has unknown keys: {', '.join(unknown)} (name secrets in env_vars)")
         for key, item in spec.items():
             ok = isinstance(item, str) and bool(item.strip())
             if _MCP_SERVER_KEYS[key] is list:
@@ -447,15 +447,11 @@ def _checked_mcp_servers(value: Any) -> dict[str, Any]:
                 raise ValueError(
                     f"{where}.{key} must be a {'list of strings' if _MCP_SERVER_KEYS[key] is list else 'string'}"
                 )
-        if ("command" in spec) == ("url" in spec):
-            raise ValueError(f"{where} needs either command (a local program) or url, not both")
-        wrong = {"args", "env_vars"} if "url" in spec else {"bearer_token_env_var"}
-        if extra := sorted(wrong & set(spec)):
-            raise ValueError(f"{where}: {', '.join(extra)} does not apply to a {'url' if 'url' in spec else 'command'}")
-        if "url" in spec:
-            check_base_url(f"mcp_servers.{name}", spec["url"])
-            if "?" in spec["url"] or "#" in spec["url"]:
-                raise ValueError(f"{where}.url must not have a query or fragment (a key goes in bearer_token_env_var)")
+        if "url" in spec or "bearer_token_env_var" in spec:
+            # Streamable HTTP is designed in #158 but not built or tested here: refuse it rather than half-run it.
+            raise ValueError(f"{where}: HTTP tool servers (url) are not supported yet; use a local command")
+        if "command" not in spec:
+            raise ValueError(f"{where} needs a command (a local program)")
         tools = spec.get("enabled_tools")
         if not tools or not all(re.fullmatch(r"[A-Za-z0-9_./-]{1,128}", t) for t in tools):
             raise ValueError(f"{where}.enabled_tools must list the tool names the planner may call (no wildcards)")

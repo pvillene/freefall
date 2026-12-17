@@ -652,6 +652,25 @@ class SessionBrain(Brain):
                 await self._let_go_bounded("direct commands ended")
         return self.confirmed
 
+    async def tool_call(self, cmd):
+        """One `call` line from Live (Session.live_call), through the same
+        _dispatch as the planner's: the allowlist (refuses_call), the gate's
+        confirmation with server, tool and arguments, Dry-run, Esc twice.
+        Returns the Live tool reply; the result only as fenced untrusted text."""
+        frame = self.ring.newest()
+        if not frame:
+            return {"ok": False, "error": "no screen frame yet"}
+        self.task = "Live tool call"
+        self.last_call = None
+        with self.acting():
+            t = self.clock.now()
+            await self._dispatch(cmd, ActionTiming(1, 1, cmd.raw, frame.t, t, t, t, t), frame)
+        outcome = self.last_call  # set by this call's _call only (None: refused before the gate)
+        status = self.confirmed[-1] if self.confirmed else f"{cmd.raw} (not run)"
+        if outcome is not None and outcome["ran"]:
+            return {"ok": not outcome["failed"], "status": status, "untrusted_result": outcome["result"]}
+        return {"ok": False, "status": status, "error": f"not called: {status}"}
+
     async def _release_after_stalled_move(self):
         """The move back stalled: send `release mouse` without waiting for
         its acknowledgement. The client runs lines in order, so the button

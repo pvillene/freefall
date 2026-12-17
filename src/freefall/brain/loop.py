@@ -400,6 +400,7 @@ class Brain:
         # None = no tools here: the prompt has no `call` and every call is refused.
         self.tools = tools
         self.tool_output: list[str] = []  # fenced results of the last turn's call, for the next context
+        self.last_call: dict | None = None  # the outcome of the latest `call` this brain gated (_call)
         self._tool_calls = 0
         # (reason, brain time the hold was reported) while the client holds
         # screen frames, else None (server/session.py). No turn plans on, and
@@ -1533,19 +1534,20 @@ class Brain:
                 await asyncio.gather(running, return_exceptions=True)
 
     async def _call(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
-        """Gate and run one tool call (`refuses_call` passed). The gate lets a
-        read-only tool through and asks for any other, showing the line: the
-        server, the tool and the JSON that will be sent. Dry-run plans the
+        """Gate and run one tool call (`refuses_call` passed). The gate asks
+        for every call, showing the server, the tool and the JSON that will
+        be sent; a deny rule, a no, a timeout or no answer means no call. Dry-run plans the
         call and never makes it. The result, or the error, goes to the
         planner on the next turn as fenced untrusted text."""
         a = cmd.args
         tool = self.tools.get(a["server"], a["tool"])
         name = f"{tool.server}.{tool.name}"
+        # This call's own outcome (Live reads it): reset first, so nothing
+        # from an earlier call can read as this one's result.
+        self.last_call = {"ran": False, "failed": None, "status": "not run", "result": None}
         # Seam for screen redaction: a label such as [EMAIL_1] stands for a
-        # value the model never saw. Until labels are put back here (after the
-        # user's yes), a call that carries one always asks.
+        # value the model never saw; the confirmation names it.
         hidden = labels(a["arguments"])
-        a["read_only"] = tool.read_only and not hidden
         a["asks_because"] = (
             f"the arguments carry {', '.join(hidden[:3])}, hidden from the model" if hidden else tool.asks_because
         )
@@ -1554,7 +1556,7 @@ class Brain:
         verdict = await self._finalize(cmd, await self.gate.assess(cmd, frame, context))
         timing.extra["verdict"] = verdict.action
         timing.dispatched_t = self.clock.now()
-        record = dict(server=tool.server, tool=tool.name, arguments=a["arguments"], read_only=a["read_only"])
+        record = dict(server=tool.server, tool=tool.name, arguments=a["arguments"])
         if verdict.action == "deny":
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
@@ -1594,8 +1596,10 @@ class Brain:
             text, failed = value
             timing.extra["tool_ms"] = round(1000 * (time.monotonic() - start), 1)
             chars = len(text)
-            self.tool_output.append(wrap(name, text, failed))
+            fenced = wrap(name, text, failed)
+            self.tool_output.append(fenced)
             status = "tool error, see below" if failed else "ok, result below"
+            self.last_call = {"ran": True, "failed": failed, "status": status, "result": fenced}
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self.print(
             f"  tool {name}: {status} | gate: {verdict.action}" + (f" [{verdict.reason}]" if verdict.reason else "")

@@ -8,21 +8,21 @@ else on the server is offered or callable. Freefall is the MCP client here;
 What the lane does, and what it leaves to the brain and the safety gate:
 - `ready()` connects to each server once, lists its tools and keeps the
   allowed ones with their annotations. A server that fails offers nothing.
-- `Tool.read_only`: the user listed the tool in `read_only_tools` and the
-  server marks it `readOnlyHint`. Only such a tool runs without asking
-  (safety/gate.py). The annotation is the server's own claim, so it can
-  only take the user's "don't ask" away, never grant it.
+- Every call asks first (safety/gate.py), whatever the tool. In this build
+  no tool is exempt: neither `read_only_tools` in the config nor a server's
+  `readOnlyHint` lets a call run without the user's yes. The hint is only
+  shown, as the server's own (unverified) claim.
 - `call()` opens a connection for one call and closes it. A stdio server is
   a fresh process with only HOME, PATH and the variables named in
-  `env_vars`: no provider key reaches it. A bearer token is read from the
-  environment variable named in `bearer_token_env_var` at call time.
+  `env_vars`: no provider key reaches it. Stdio only in this build: HTTP
+  servers (`url`) are refused by config.py and tool_store.py.
 - `wrap()` fences a result as untrusted text for the next planner turn,
   capped at MAX_RESULT_CHARS, under an id the text cannot guess.
 
 A call sends its arguments off this computer. The planner sees the screen
 (private data, and text anyone can put there), so every argument can carry
 either. `labels()` is the seam for screen redaction: a `[EMAIL_1]` label in
-the arguments always asks.
+the arguments is named in the confirmation.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ import os
 import re
 import secrets
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .redact import error_text, redact, remember_env
@@ -55,14 +55,19 @@ class Tool:
     name: str
     description: str  # the server's text, one line, cut
     schema: str  # compact input schema for the prompt
-    read_only: bool  # on the user's read_only_tools list, and readOnlyHint is true
-    asks_because: str  # shown in the confirmation when not read_only
+    asks_because: str  # shown in the confirmation: every call asks
+
+    # No call skips the confirmation in this build (safety/gate.py). Kept as
+    # a field, always False, so a later "don't ask" design has one place.
+    read_only: bool = False
+    # The server's JSON schema for the arguments, for Live's function
+    # declarations (None when too large or not an object schema).
+    input_schema: dict | None = field(default=None, compare=False)
 
     @property
     def line(self) -> str:
-        """One prompt line: how to call it, whether it asks, what it is for."""
-        kind = "read-only" if self.read_only else "asks the user first"
-        return f"call {self.server}.{self.name} {self.schema}   ({kind}) {self.description}".rstrip()
+        """One prompt line: how to call it, that it asks, what it is for."""
+        return f"call {self.server}.{self.name} {self.schema}   (asks the user first) {self.description}".rstrip()
 
 
 def _one_line(text: object, limit: int) -> str:
@@ -85,25 +90,45 @@ def compact_schema(schema: object) -> str:
     return _one_line("{" + ", ".join(parts) + "}", MAX_SCHEMA_CHARS)
 
 
-def _tool(server: str, t: Any, marked: bool) -> Tool:
-    """`marked`: the user listed the tool in `read_only_tools`. It runs
-    without asking only when the server says the same (`readOnlyHint`)."""
+def _tool(server: str, t: Any) -> Tool:
+    """An offered tool. Its annotations only word the confirmation: a
+    server's readOnlyHint is a claim, never a reason not to ask."""
     a = getattr(t, "annotations", None)
-    hinted = getattr(a, "readOnlyHint", None) is True
-    if not marked:
-        why = "not on your read_only_tools list"
-        if not hinted and getattr(a, "destructiveHint", None) is not False:
-            why += ", may be destructive"  # the MCP default for destructiveHint is true
+    if getattr(a, "readOnlyHint", None) is True:
+        why = "its server says it only reads (not checked)"
+    elif getattr(a, "destructiveHint", None) is not False:
+        why = "it may change or delete things"  # the MCP default for destructiveHint is true
     else:
-        why = "you listed it as read-only, its server does not"
+        why = "it may change things"
     return Tool(
         server,
         t.name,
         _one_line(t.description, MAX_DESCRIPTION_CHARS),
         compact_schema(t.inputSchema),
-        marked and hinted,
         why,
+        input_schema=_live_schema(t.inputSchema),
     )
+
+
+MAX_LIVE_SCHEMA_CHARS = 4000
+
+
+def _live_schema(schema: object) -> dict | None:
+    """The server's argument schema if Live can declare it as is, else None
+    (the tool is then not offered to Live). Untrusted: an object schema with
+    a `properties` table, plain JSON, no references ($ref, $defs) a provider
+    could resolve elsewhere, at most MAX_LIVE_SCHEMA_CHARS."""
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return None
+    if not isinstance(schema.get("properties", {}), dict):
+        return None
+    try:
+        text = json.dumps(schema, allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if len(text) > MAX_LIVE_SCHEMA_CHARS or '"$ref"' in text or '"$defs"' in text or '"definitions"' in text:
+        return None
+    return json.loads(text)  # a copy: nothing the server object holds is shared
 
 
 def labels(arguments: object) -> list[str]:
@@ -143,18 +168,9 @@ class ToolLane:
         self.errors: list[str] = []  # servers that offered nothing, and why (no secrets)
         self._lock = asyncio.Lock()
         for spec in servers.values():
-            for env in [spec.get("bearer_token_env_var"), *spec.get("env_vars", [])]:
+            for env in spec.get("env_vars", []):
                 if env:
                     remember_env(env)  # its value is scrubbed from errors
-
-    def headers(self, server: str) -> dict[str, str]:
-        env = self.servers[server].get("bearer_token_env_var")
-        if not env:
-            return {}
-        token = os.environ.get(env)
-        if not token:
-            raise ValueError(f"{env} is not set")
-        return {"Authorization": f"Bearer {token}"}
 
     def environment(self, server: str) -> dict[str, str]:
         from mcp.client.stdio import get_default_environment
@@ -166,29 +182,27 @@ class ToolLane:
     async def _session(self, server: str):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
-        from mcp.client.streamable_http import streamablehttp_client
 
         spec = self.servers[server]
-        if "url" in spec:
-            transport = streamablehttp_client(spec["url"], headers=self.headers(server))
-        else:
-            params = StdioServerParameters(
-                command=spec["command"], args=list(spec.get("args", [])), env=self.environment(server)
-            )
-            transport = stdio_client(params)
+        if "command" not in spec:
+            # config.py and tool_store.py refuse `url` servers: HTTP is not part of this build.
+            raise ValueError("only local (stdio) tool servers are supported")
+        params = StdioServerParameters(
+            command=spec["command"], args=list(spec.get("args", [])), env=self.environment(server)
+        )
+        transport = stdio_client(params)
         async with transport as streams, ClientSession(streams[0], streams[1]) as session:
             await session.initialize()
             yield session
 
     async def _list(self, server: str) -> list[Tool]:
         allowed = set(self.servers[server]["enabled_tools"])
-        marked = set(self.servers[server].get("read_only_tools", []))
         found, cursor = [], None
         async with asyncio.timeout(CONNECT_TIMEOUT_S):
             async with self._session(server) as session:
                 for _ in range(10):  # pages
                     page = await session.list_tools(cursor)
-                    found += [_tool(server, t, t.name in marked) for t in page.tools if t.name in allowed]
+                    found += [_tool(server, t) for t in page.tools if t.name in allowed]
                     cursor = page.nextCursor
                     if not cursor:
                         break
@@ -220,6 +234,9 @@ class ToolLane:
     def lines(self) -> list[str]:
         return [t.line for t in (self.tools or {}).values()]
 
+    def offered(self) -> list[Tool]:
+        return list((self.tools or {}).values())
+
     async def call(self, tool: Tool, arguments: dict[str, Any]) -> tuple[str, bool]:
         """Run one call. Returns (text, failed); a failure is text for the
         planner (the server's error, a timeout, a server that is gone)."""
@@ -241,7 +258,81 @@ def _failure(exc: BaseException) -> str:
     return error_text(exc, limit=MAX_ERROR_CHARS) or type(exc).__name__
 
 
+async def probe(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every tool one stdio server offers, for Settings > Tools to list
+    (`freefall tools probe`). Starts the server, lists, stops it; calls
+    nothing. Names and descriptions are the server's text: shown to the
+    user, cut to one line."""
+    lane = ToolLane({"probe": {**spec, "enabled_tools": []}})
+    out: list[dict[str, Any]] = []
+    async with asyncio.timeout(CONNECT_TIMEOUT_S):
+        async with lane._session("probe") as session:
+            cursor = None
+            for _ in range(10):  # pages
+                page = await session.list_tools(cursor)
+                for t in page.tools:
+                    a = getattr(t, "annotations", None)
+                    out.append(
+                        {
+                            "name": _one_line(t.name, 128),
+                            "description": _one_line(t.description, MAX_DESCRIPTION_CHARS),
+                            "read_only_hint": getattr(a, "readOnlyHint", None) is True,
+                            "destructive_hint": getattr(a, "destructiveHint", None) is not False,
+                        }
+                    )
+                cursor = page.nextCursor
+                if not cursor:
+                    break
+    return out[:200]
+
+
+def configured_servers(cfg) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """The servers to offer: `[mcp_servers]` in the user config, then the
+    enabled ones from Settings > Tools (<data_dir>/tools.json). A name in
+    both keeps the config file's entry. Returns (servers, problems)."""
+    from .tool_store import ToolStore
+
+    servers = dict(getattr(cfg, "mcp_servers", None) or {})
+    problems: list[str] = []
+    data_dir = getattr(cfg, "data_dir", "") or ""
+    if data_dir.strip():
+        stored, problems = ToolStore.in_data_dir(data_dir).offered()
+        for name, spec in stored.items():
+            if name in servers:
+                problems.append(f"tool server {name!r} is in both the config file and Settings; using the config file")
+                continue
+            servers[name] = spec
+    return servers, problems
+
+
 def tool_lane(cfg) -> ToolLane | None:
     """The lane for this config, or None when no server is listed (the default)."""
-    servers = getattr(cfg, "mcp_servers", None)
-    return ToolLane(servers) if servers else None
+    servers, problems = configured_servers(cfg)
+    if not servers:
+        return None
+    lane = ToolLane(servers)
+    lane.errors.extend(problems)
+    return lane
+
+
+class ToolSource:
+    """A session's lane, rebuilt when Settings > Tools changes tools.json, so
+    a change applies to the next task without restarting the brain. A task
+    keeps the lane it started with."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self._lane: ToolLane | None = None
+        self._sig: object = ()
+
+    def _signature(self):
+        from .tool_store import ToolStore
+
+        data_dir = getattr(self.cfg, "data_dir", "") or ""
+        return ToolStore.in_data_dir(data_dir).signature() if data_dir.strip() else None
+
+    def lane(self) -> ToolLane | None:
+        sig = self._signature()
+        if sig != self._sig:
+            self._lane, self._sig = tool_lane(self.cfg), sig
+        return self._lane

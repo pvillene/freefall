@@ -339,34 +339,30 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
-### Tools for the planner (experimental, off by default)
+### MCP tools for the planner and Live (experimental, off by default)
 
-The other direction: Freefall's own planner can call tools on MCP servers you list, next to its clicks and keys. Instead of clicking through a currency site it writes one line:
+The other direction: Freefall can call tools on local MCP servers you add, next to its clicks and keys. The planner writes one line, and Live mode gets each enabled tool as a function named `mcp__SERVER__TOOL`:
 
 ```
 call fx.ecb_rate {"from":"GBP","to":"EUR","date":"2026-11-20"}
 ```
 
-Servers and tools go in `~/.config/freefall/config.toml`. Nothing is on until you add a server, and only the tools you name are offered. A `./freefall.toml` cannot add one.
+In the app: **Settings > Tools**. Add a local server (a command and its arguments), press *List tools*, and turn on the tools you want, one by one. Every tool starts off. The brain keeps the list in `~/.freefall/tools.json` (`data_dir`); from the command line, `freefall tools add NAME -- COMMAND [ARGS...]`, `freefall tools probe NAME`, `freefall tools enable NAME TOOL`. Servers can also go in `~/.config/freefall/config.toml`; a `./freefall.toml` in a folder cannot add one, and cannot move `data_dir`.
 
 ```toml
-[mcp_servers.fx]
-url = "https://mcp.example.com/mcp"       # streamable HTTP; https, or http on this computer only
-bearer_token_env_var = "FX_API_KEY"       # the name of the variable, never the token
-enabled_tools = ["ecb_rate", "alert"]     # the only tools the planner is offered
-read_only_tools = ["ecb_rate"]            # of those, the ones that may run without asking
-
 [mcp_servers.files]
-command = "my-mcp-server"                 # or a local program over stdio
+command = "my-mcp-server"                 # a local program over stdio
 args = ["--read-only"]
 env_vars = ["MY_SERVER_HOME"]             # it gets HOME, PATH and these; no model keys
-enabled_tools = ["search"]
+enabled_tools = ["search"]                # the only tools offered
 ```
 
-- Every call asks first and shows the server, the tool and the full arguments. A tool runs without asking only when you list it in `read_only_tools` and its server marks it read-only too (`readOnlyHint`). Turning confirmations off does not turn this off.
+- **Every call asks first**, in the planner and in Live, and the confirmation shows the server, the tool and the exact arguments that are sent. No tool is exempt: `read_only_tools` (accepted in the config file for compatibility) and a server's own read-only claim change nothing in this build. Turning confirmations off does not turn this off. A no, no answer, or a timeout means the call is not made.
+- A call whose confirmation would be too long to show in full (600 characters), whose arguments are nested too deep to check, or whose arguments contain text Freefall's deny rules block (for example `sudo` or `rm -rf`) is refused without asking.
 - Dry-run plans a call and never makes it. Guide never calls. Esc twice cuts a running call short.
-- A call ends the planner's turn. The result comes back on the next turn as untrusted text, cut to 4,000 characters, and each call is a step in the run log.
-- Arguments leave your computer and go to that server. The planner writes them after looking at your screen, so list only servers you trust with what is on it.
+- A planner call ends its turn; the result comes back on the next turn as untrusted text, fenced and cut to 4,000 characters. In Live, the result is returned to the model the same way.
+- Arguments leave your computer and go to that server. Freefall writes them after looking at your screen, so add only servers you trust with what is on it.
+- Not in this build: HTTP servers (`url`), tokens kept in the Keychain, and environment variables from Settings (use `env_vars` in the config file).
 
 ## Use any model
 
@@ -484,7 +480,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
-| A tool server you listed (off by default) | The arguments the planner writes for a call | Per call, after you confirm; tools you listed as read-only without asking |
+| A tool server you listed (off by default) | The arguments the planner writes for a call | Per call, only after you confirm |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.

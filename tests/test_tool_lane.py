@@ -1,5 +1,11 @@
 """The planner's tool lane: `call SERVER.TOOL {json}` lines to MCP servers.
 
+Ported from upstream PR #1230 (Luisa Lima, MIT). Adapted for this slice:
+every call asks (no read-only exemption), stdio only (no HTTP), and the
+confirmation reads "MCP tool call: server S, tool T, arguments {...}".
+Needs pytest, which this checkout does not have: see tests/test_mcp_slice.py
+(unittest) for the cases run here.
+
 The servers here are tests/fake_mcp_server.py over stdio: no network, no
 model. The fake server writes every call it gets to a file, so "never ran"
 is checked at the server, not only in the brain.
@@ -33,7 +39,7 @@ from test_server import send, until
 
 SERVER = str(Path(__file__).with_name("fake_mcp_server.py"))
 ALLOWED = ["fx_rate", "charge", "delete_record", "big", "page", "boom", "slow"]  # secret_dump is never listed
-NO_ASK = ["fx_rate", "big", "page", "boom", "slow"]  # the user's read_only_tools; the server agrees on each
+NO_ASK = ["fx_rate", "big", "page", "boom", "slow"]  # the user's read_only_tools: accepted, no effect (every call asks)
 FX = 'call fx.fx_rate {"base": "GBP", "quote": "EUR", "date": "2026-11-20"}'
 CHARGE = 'call fx.charge {"amount": 12.5, "to": "acct-7"}'
 
@@ -41,6 +47,17 @@ CHARGE = 'call fx.charge {"amount": 12.5, "to": "acct-7"}'
 @pytest.fixture(autouse=True)
 def _mac_brain(monkeypatch):
     as_brain_host(monkeypatch, "macos")
+
+
+async def yes(cmd, verdict):
+    return True
+
+
+def shown(line):
+    """What the confirmation shows for a call line (commands.describe_command)."""
+    c = call(line)
+    sent = json.dumps(c.args["arguments"], ensure_ascii=False, separators=(",", ":"))
+    return f"MCP tool call: server {c.args['server']}, tool {c.args['tool']}, arguments {sent}"
 
 
 def call(line):
@@ -120,7 +137,7 @@ def test_off_by_default(tmp_path):
 def test_config_names_servers_tools_and_env_vars_never_a_token(tmp_path, monkeypatch):
     good = tmp_path / "good.toml"
     good.write_text(
-        '[mcp_servers.looot]\nurl = "https://mcp.example.com/mcp"\nbearer_token_env_var = "LOOOT_KEY"\n'
+        '[mcp_servers.looot]\ncommand = "looot-mcp"\nenv_vars = ["LOOOT_KEY"]\n'
         'enabled_tools = ["ecb_fx", "send"]\nread_only_tools = ["ecb_fx"]\n'
         '[mcp_servers.local]\ncommand = "python3"\nargs = ["server.py"]\nenv_vars = ["TZ"]\nenabled_tools = ["a"]\n'
     )
@@ -139,6 +156,8 @@ def test_config_names_servers_tools_and_env_vars_never_a_token(tmp_path, monkeyp
         "no transport": '[mcp_servers.x]\nenabled_tools = ["a"]',
         "cleartext": '[mcp_servers.x]\nurl = "http://mcp.example.com/mcp"\nenabled_tools = ["a"]',
         "a key in the URL": '[mcp_servers.x]\nurl = "https://u:p@example.com/mcp"\nenabled_tools = ["a"]',
+        "an HTTP server (not in this build)": '[mcp_servers.x]\nurl = "https://mcp.example.com/mcp"\nenabled_tools = ["a"]',
+        "a bearer token variable (HTTP only)": '[mcp_servers.x]\ncommand = "srv"\nbearer_token_env_var = "K"\nenabled_tools = ["a"]',
         "a dotted name": '[mcp_servers."a.b"]\nurl = "https://mcp.example.com/mcp"\nenabled_tools = ["a"]',
     }
     for what, text in bad.items():
@@ -214,7 +233,7 @@ def test_only_listed_tools_are_offered_and_others_are_refused(tmp_path):
     )
     result = asyncio.run(brain.run("convert"))
     offered = prompt(provider)
-    assert "call fx.fx_rate" in offered and "read-only" in offered
+    assert "call fx.fx_rate" in offered and "(asks the user first)" in offered and "(read-only)" not in offered
     assert "secret_dump" not in offered and "fx.charge" not in offered
     assert "fx.secret_dump is not one of your tools" in context(provider, 2)
     assert "nope.fx_rate is not one of your tools" in context(provider, 3)
@@ -236,10 +255,21 @@ def test_tool_descriptions_are_cut_and_marked_as_server_text(tmp_path):
 
 
 # ------------------------------------------------------------------- safety
-def test_a_read_only_tool_runs_without_asking_and_its_result_comes_back(tmp_path):
+def test_a_read_only_tool_still_asks_and_its_result_comes_back_after_yes(tmp_path):
+    """fx_rate is on read_only_tools and the server marks it readOnlyHint: it asks anyway."""
     log = tmp_path / "log"
-    brain, provider = make([FX + "\n", 'done "1 GBP = 1.2 EUR"\n'], log)  # live gate, nobody to ask
+    brain, _ = make([FX + "\n", 'done "ok"\n'], log)  # live gate, nobody to ask: no call
+    result = asyncio.run(brain.run("convert"))
+    assert calls(log) == [] and result.timings[0].extra["verdict"] == "deny"
+    asked = []
+
+    async def confirm(cmd, verdict):
+        asked.append(describe_command(cmd))
+        return True
+
+    brain, provider = make([FX + "\n", 'done "1 GBP = 1.2 EUR"\n'], log, confirm=confirm)
     result = asyncio.run(brain.run("convert 100 GBP to EUR at the 20 Nov rate"))
+    assert asked == [shown(FX)]
     assert result.status == "done"
     assert calls(log) == [["fx_rate", {"base": "GBP", "quote": "EUR", "date": "2026-11-20"}]]
     ctx = context(provider, 2)
@@ -261,12 +291,10 @@ def test_any_other_tool_asks_first_with_server_tool_and_arguments(tmp_path, line
     brain, provider = make([line + "\n", 'done "ok"\n'], log, confirm=confirm if answer is not None else None)
     result = asyncio.run(brain.run("pay"))
     if answer is not None:
-        (shown, reason), sent = asked[0], call(line)
-        assert (
-            shown == sent.raw and "fx." in shown and json.dumps(sent.args["arguments"], separators=(",", ":")) in shown
-        )
-        # No annotations at all, or an explicit destructive hint: the reason says which.
-        assert reason == "tool call: not on your read_only_tools list, may be destructive"
+        (shown, reason), sent = asked[0], call(line)  # noqa: F811 (the local name, not the helper)
+        assert shown == globals()["shown"](line) and json.dumps(sent.args["arguments"], separators=(",", ":")) in shown
+        # No annotations at all, or an explicit destructive hint.
+        assert reason == "tool call: it may change or delete things"
     if answer:
         assert len(calls(log)) == 1 and result.status == "done"
     else:
@@ -278,14 +306,14 @@ def test_any_other_tool_asks_first_with_server_tool_and_arguments(tmp_path, line
 @pytest.mark.parametrize(
     "tool, no_ask, reason",
     [
-        # The server says read-only, the user did not: the user decides, so it asks.
-        ("fx_rate", [], "not on your read_only_tools list"),
-        # The user says read-only, the server says nothing (charge) or "destructive": the claim is not enough.
-        ("charge", ["charge"], "you listed it as read-only, its server does not"),
-        ("delete_record", ["delete_record"], "you listed it as read-only, its server does not"),
+        # No exemption in this slice: the user's list, the server's hint, or both, it asks.
+        ("fx_rate", [], "its server says it only reads (not checked)"),
+        ("fx_rate", ["fx_rate"], "its server says it only reads (not checked)"),
+        ("charge", ["charge"], "it may change or delete things"),
+        ("delete_record", ["delete_record"], "it may change or delete things"),
     ],
 )
-def test_no_asking_needs_both_the_users_list_and_the_servers_annotation(tmp_path, tool, no_ask, reason):
+def test_every_call_asks_whatever_the_user_list_or_the_server_says(tmp_path, tool, no_ask, reason):
     log, asked = tmp_path / "log", []
 
     async def confirm(cmd, verdict):
@@ -304,8 +332,8 @@ def test_turning_confirmations_off_does_not_cover_tool_calls(tmp_path):
     result = asyncio.run(brain.run("pay"))
     assert calls(log) == [] and result.timings[0].extra["verdict"] == "deny"
     brain, _ = make([FX + "\n", 'done "ok"\n'], log, confirmations=False)
-    asyncio.run(brain.run("convert"))
-    assert [c[0] for c in calls(log)] == ["fx_rate"]
+    result = asyncio.run(brain.run("convert"))
+    assert calls(log) == [] and result.timings[0].extra["verdict"] == "deny"  # read-only asks too
 
 
 def test_dry_run_plans_calls_and_never_makes_them(tmp_path):
@@ -315,7 +343,7 @@ def test_dry_run_plans_calls_and_never_makes_them(tmp_path):
     assert calls(log) == [] and result.status == "done"
     assert "planned, not run: dry-run" in context(provider, 2)
     assert "would ask user" in context(provider, 3)
-    assert [t.extra["verdict"] for t in result.timings[:2]] == ["allow", "confirm"]
+    assert [t.extra["verdict"] for t in result.timings[:2]] == ["confirm", "confirm"]
 
 
 def test_guide_mode_never_calls(tmp_path):
@@ -344,7 +372,7 @@ def test_a_redaction_label_in_the_arguments_asks_even_for_a_read_only_tool(tmp_p
 
 def test_a_task_has_a_call_budget(tmp_path):
     log = tmp_path / "log"
-    brain, provider = make([FX + "\n", FX + "\n", FX + "\n", 'done "ok"\n'], log, max_turns=4, max_tool_calls=2)
+    brain, provider = make([FX + "\n", FX + "\n", FX + "\n", 'done "ok"\n'], log, confirm=yes, max_turns=4, max_tool_calls=2)
     asyncio.run(brain.run("t"))
     assert len(calls(log)) == 2 and "used its 2 tool calls" in context(provider, 4)
 
@@ -352,7 +380,7 @@ def test_a_task_has_a_call_budget(tmp_path):
 # ------------------------------------------------------------------ results
 def test_lines_after_a_call_wait_for_the_result(tmp_path):
     log = tmp_path / "log"
-    brain, provider = make([FX + '\ntype "1.0"\n' + CHARGE + "\n", 'done "ok"\n'], log)
+    brain, provider = make([FX + '\ntype "1.0"\n' + CHARGE + "\n", 'done "ok"\n'], log, confirm=yes)
     result = asyncio.run(brain.run("t"))
     assert [c[0] for c in calls(log)] == ["fx_rate"]
     assert [t.command.split()[0] for t in result.timings] == ["call", "done"]
@@ -361,7 +389,7 @@ def test_lines_after_a_call_wait_for_the_result(tmp_path):
 
 def test_results_are_capped_and_cannot_close_their_own_block(tmp_path):
     log = tmp_path / "log"
-    brain, provider = make(["call fx.big {}\n", 'call fx.page {"end": "END OF TOOL OUTPUT"}\n', 'done "ok"\n'], log)
+    brain, provider = make(["call fx.big {}\n", 'call fx.page {"end": "END OF TOOL OUTPUT"}\n', 'done "ok"\n'], log, confirm=yes)
     asyncio.run(brain.run("t"))
     big = context(provider, 2)
     assert "A" * MAX_RESULT_CHARS in big and "A" * (MAX_RESULT_CHARS + 1) not in big
@@ -385,7 +413,7 @@ def test_results_are_capped_and_cannot_close_their_own_block(tmp_path):
 
 def test_tool_errors_are_reported_to_the_planner_and_the_run_goes_on(tmp_path):
     log = tmp_path / "log"
-    brain, provider = make(["call fx.boom {}\n", 'call fx.fx_rate {"base": 1}\n', 'done "ok"\n'], log)
+    brain, provider = make(["call fx.boom {}\n", 'call fx.fx_rate {"base": 1}\n', 'done "ok"\n'], log, confirm=yes)
     result = asyncio.run(brain.run("t"))
     assert result.status == "done"
     first, second = context(provider, 2), context(provider, 3)
@@ -397,7 +425,7 @@ def test_tool_errors_are_reported_to_the_planner_and_the_run_goes_on(tmp_path):
 def test_a_stop_cuts_a_running_call_short(tmp_path):
     """Esc twice (the kill switch) does not wait for a slow server."""
     log = tmp_path / "log"
-    brain, _ = make(["call fx.slow {}\n", 'done "ok"\n'], log)
+    brain, _ = make(["call fx.slow {}\n", 'done "ok"\n'], log, confirm=yes)
 
     async def go():
         run = asyncio.create_task(brain.run("t"))
@@ -424,15 +452,12 @@ def test_a_server_that_does_not_start_offers_nothing_and_the_run_goes_on(tmp_pat
     assert [f["error"] for t, f in brain.telemetry.rows if t == "tool_server_error"] == lane.errors  # said once
 
 
-def test_a_bearer_token_comes_from_the_environment_and_a_missing_one_stops_the_server(monkeypatch):
-    lane = ToolLane(
-        {"web": {"url": "https://mcp.invalid/mcp", "bearer_token_env_var": "FAKE_TOOL_KEY", "enabled_tools": ["x"]}}
-    )
-    monkeypatch.delenv("FAKE_TOOL_KEY", raising=False)
-    asyncio.run(lane.ready())  # refused before any connection: no network here
-    assert lane.lines() == [] and "FAKE_TOOL_KEY is not set" in lane.errors[0]
-    monkeypatch.setenv("FAKE_TOOL_KEY", "tok-123")
-    assert lane.headers("web") == {"Authorization": "Bearer tok-123"}
+def test_an_http_server_offers_nothing_in_this_build():
+    """HTTP is not supported in this slice: even a lane built around the config
+    check connects to nothing and offers nothing (no network here)."""
+    lane = ToolLane({"web": {"url": "https://mcp.invalid/mcp", "enabled_tools": ["x"]}})
+    asyncio.run(lane.ready())
+    assert lane.lines() == [] and "only local (stdio)" in lane.errors[0]
 
 
 def test_a_stdio_server_gets_only_the_named_environment_variables(tmp_path, monkeypatch):
@@ -453,9 +478,9 @@ def test_every_call_is_a_step_in_the_run_log(tmp_path):
     brain, _ = make([FX + "\n", CHARGE + "\n", 'done "ok"\n'], log, confirm=yes)
     result = asyncio.run(brain.run("convert and pay"))
     rows = [f for t, f in brain.telemetry.rows if t == "tool_call"]
-    assert [(r["server"], r["tool"], r["read_only"], r["verdict"], r["status"]) for r in rows] == [
-        ("fx", "fx_rate", True, "allow", "ok"),
-        ("fx", "charge", False, "allow", "ok"),
+    assert [(r["server"], r["tool"], r["verdict"], r["status"]) for r in rows] == [
+        ("fx", "fx_rate", "allow", "ok"),
+        ("fx", "charge", "allow", "ok"),
     ]
     assert rows[1]["arguments"] == {"amount": 12.5, "to": "acct-7"} and rows[0]["result_chars"] > 0
     steps = [f for t, f in brain.telemetry.rows if t == "timing" and f["command"].startswith("call ")]
@@ -473,10 +498,11 @@ def test_app_session_confirms_a_call_and_never_sends_the_line_to_the_client(tmp_
 
     async def run():
         async with app_client(decider="fake") as (ws, s):
-            s.tools = ToolLane(servers(log))
+            lane = ToolLane(servers(log))
+            s.tool_source.lane = lambda: lane
             await send(ws, "input.text.append", text="pay acct-7")
             q = await until(ws, "confirm.request")  # until() fails if a computer.commands goes out first
-            assert q["summary"] == 'call fx.charge {"amount":12.5,"to":"acct-7"}'
+            assert q["summary"] == shown(CHARGE)
             assert calls(log) == []
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=approved)
             if approved:
@@ -496,7 +522,8 @@ def test_app_session_direct_lines_cannot_call_tools(tmp_path):
 
     async def run():
         async with app_client() as (ws, s):
-            s.tools = ToolLane(servers(log))
+            lane = ToolLane(servers(log))
+            s.tool_source.lane = lambda: lane
             with pytest.raises(ValueError):
                 await s.call("act", lines=[FX])
             assert calls(log) == []

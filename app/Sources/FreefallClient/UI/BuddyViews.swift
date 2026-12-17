@@ -224,7 +224,17 @@ public struct ConfirmPill: View {
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
             .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+            if Self.showsWhole(summary) {
+                // An MCP tool call: the server, the tool and every argument are
+                // shown wrapped, never cut (the brain refuses a call too long to show).
+                Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+                    .lineLimit(nil).multilineTextAlignment(.leading)
+                    .frame(width: Self.wholeWidth, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            } else {
+                Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+            }
             Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
@@ -237,7 +247,8 @@ public struct ConfirmPill: View {
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)
-        .frame(height: 34)
+        .padding(.vertical, Self.showsWhole(summary) ? 8 : 0)
+        .frame(minHeight: 34)
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
@@ -245,6 +256,12 @@ public struct ConfirmPill: View {
         .accessibilityAction(named: "Cancel", onCancel)
         .accessibilityAction(named: "Do it now") { onApprove(.accessibility) }
     }
+
+    /// Confirmations the brain words as "MCP tool call: server S, tool T,
+    /// arguments {...}" (commands.describe_command) are shown whole.
+    public static let toolCallPrefix = "MCP tool call:"
+    public static let wholeWidth: CGFloat = 380
+    public static func showsWhole(_ summary: String) -> Bool { summary.hasPrefix(toolCallPrefix) }
 
     /// A click, or a key on the focused button (full keyboard access).
     static func buttonSource() -> BuddyModel.ConfirmSource {
