@@ -881,19 +881,30 @@ public final class ClientSession {
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
-                if !l.on { voice.flush() }
+                if !l.on {
+                    voice.flush()
+                    overlay?.model.endLiveTurn()
+                }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if t.role == "user" {
+                    overlay?.model.transcript(t.text, live: true)
+                } else {
+                    overlay?.model.say(t.text, live: true)
+                    if t.final == true { overlay?.model.endLiveTurn() }  // the next agent text is a new answer
+                }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true { voice.flush() }
+                if a.interrupted == true {
+                    voice.flush()
+                    overlay?.model.endLiveTurn(interrupted: true)
+                }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }

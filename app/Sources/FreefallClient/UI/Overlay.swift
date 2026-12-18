@@ -100,8 +100,11 @@ struct OverlayRootView: View {
                     .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
                     .allowsHitTesting(false)
                 if let b = model.bubble {
-                    let flip = center.x + 24 + 240 > size.width
-                    let w: CGFloat = 264, h: CGFloat = 140
+                    let w = SpeechBubble.width(b.settings)
+                    // Room for the bubble on the right of the companion, else it goes left.
+                    let flip = center.x + 16 + w > size.width
+                    // A page is measured to fit this height; the frame keeps some slack.
+                    let h = SpeechBubble.height(b.settings) + 2 * Theme.Bubble.padding
                     // Tail tip sits 16 pt from the body centre (bubble edge 24 pt).
                     let x = flip ? center.x - 16 - w / 2 : center.x + 16 + w / 2
                     SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !flip)

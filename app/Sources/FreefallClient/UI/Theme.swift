@@ -55,7 +55,6 @@ public enum Theme {
         public static let title = Font.system(size: 15, weight: .semibold)
         public static let headline = Font.system(size: 13, weight: .semibold)
         public static let body = Font.system(size: 13)
-        public static let bubble = Font.system(size: 13.5, weight: .medium)
         public static let label = Font.system(size: 12, weight: .semibold)
         public static let callout = Font.system(size: 12)
         public static let caption = Font.system(size: 11, weight: .medium)
@@ -108,6 +107,18 @@ public enum Theme {
         public static let trailStep: Double = 0.022
         public static let maxTilt: Double = 40
         public static let pillGap: CGFloat = 22
+    }
+
+    /// Speech bubbles (size, font and pace come from `BubbleSettings`).
+    public enum Bubble {
+        /// Text column: a base width plus this much per point of text size, capped.
+        public static let baseWidth: CGFloat = 200, widthPerPoint: CGFloat = 6, maxWidth: CGFloat = 380
+        /// Lines a page holds, and line spacing as a share of the text size.
+        public static let lines = 3, lineSpacing = 0.18
+        public static let padding: CGFloat = 12, tail: CGFloat = 8
+        /// Fade in, change of page, fade out at the end (seconds).
+        public static let fadeIn = Duration.fast, pageFade = 0.22, fadeOut = Duration.slow
+        public static let dot: CGFloat = 4, maxDots = 6
     }
 
     public enum Accessibility {

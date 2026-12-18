@@ -3,8 +3,11 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// `freefall-client overlay-demo [--state listening|thinking|working|waiting|paused|error|done|all] [--seconds N] [--sheet]
-///                   [--theme light|dark] [--frame-file PATH]`
+/// `freefall-client overlay-demo [--state listening|thinking|working|waiting|paused|error|done|bubbles|live|all] [--seconds N] [--sheet]
+///                   [--theme light|dark] [--frame-file PATH] [--bubble-size PT] [--bubble-font NAME] [--bubble-pace slow|normal|fast]`
+///
+/// `bubbles`: a long answer split into several bubbles. `live`: an answer
+/// that streams in the way Live sends it (the whole turn so far, each time).
 ///
 /// Shows the real overlay over its own stage window (so screenshots contain
 /// only Freefall). Writes the stage frame (Quartz x,y,w,h) to --frame-file so
@@ -52,6 +55,9 @@ enum OverlayDemo {
         keep.append(overlay)
         let m = overlay.model
         m.followPointer = false
+        m.bubbleSettings = BubbleSettings(size: Double(args.options["bubble-size"] ?? "") ?? BubbleSettings.defaultSize,
+                                          family: args.options["bubble-font"] ?? BubbleSettings.defaultFamily,
+                                          pace: BubbleSettings.Pace(rawValue: args.options["bubble-pace"] ?? "") ?? .normal)
 
         // Stage geometry in Quartz points.
         let mainH = CGDisplayBounds(CGMainDisplayID()).height
@@ -85,6 +91,23 @@ enum OverlayDemo {
             at(0.6) { m.setLabel("Paused") }
         case "error":
             at(0.6) { m.showError("Can't find Search") }
+        case "bubbles":
+            at(0.6) {
+                m.say("I found three flights to Lisbon on Friday. The cheapest leaves at 7:40 and costs 89 euros, with one bag. "
+                    + "The direct one at 12:15 costs 142 euros. The last one, at 19:05, has a stop in Madrid. "
+                    + "Do you want me to book the cheapest one?")
+            }
+        case "live":
+            let answer = "Sure. I opened your calendar and moved the design review to Thursday at three. "
+                + "I also told the four people invited, and nobody has a conflict at that time. "
+                + "Anything else you want me to change?"
+            // Live sends the turn so far every few words, as the voice speaks it.
+            var so = ""
+            for (i, w) in answer.split(separator: " ").enumerated() {
+                so += (so.isEmpty ? "" : " ") + w
+                let text = so
+                at(0.6 + Double(i) * 0.28) { m.say(text, live: true) }
+            }
         case "done":
             at(0.2) { m.fly(to: button); card.query = "Jev" }
             at(1.3) { card.result = "Results for Jev"; m.set(state: .done); m.say("Found Jev. One result.") }

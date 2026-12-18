@@ -110,6 +110,7 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
             }
+            bubbleSection
             startupSection
             safetySection
             brainSection
@@ -120,6 +121,45 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    /// Speech bubbles: size, font and pace, with a preview on screen.
+    var bubbleSection: some View {
+        Section(header: FormHeader("Speech bubbles")) {
+            HStack {
+                Text("Text size").accessibilityHidden(true)
+                Spacer()
+                Slider(value: $state.bubbleSize, in: BubbleSettings.sizes, step: 1).frame(width: 180)
+                    .accessibilityLabel("Text size")
+                    .accessibilityValue("\(Int(state.bubbleSize)) points")
+                Text("\(Int(state.bubbleSize)) pt").accessibilityHidden(true).font(T.caption).foregroundStyle(P.ink2).frame(width: 40, alignment: .trailing)
+            }
+            Picker("Font", selection: $state.bubbleFont) {
+                ForEach(BubbleSettings.builtInFamilies, id: \.id) { Text($0.title).tag($0.id) }
+                Divider()
+                ForEach(Self.fontFamilies(including: state.bubbleFont), id: \.self) { Text($0).tag($0) }
+            }
+            Picker("Pace", selection: $state.bubblePace) {
+                Text("Slow").tag(BubbleSettings.Pace.slow)
+                Text("Normal").tag(BubbleSettings.Pace.normal)
+                Text("Fast").tag(BubbleSettings.Pace.fast)
+            }
+            .pickerStyle(.segmented)
+            VStack(alignment: .leading, spacing: 2) {
+                LabeledContent("Preview") {
+                    Button("Show a sample bubble") { state.previewBubble() }
+                }
+                Text("Pace sets how fast text types on and how long each bubble stays up. Long answers come as several bubbles.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+        }
+    }
+
+    /// Installed font families, plus `current` if it is no longer installed.
+    static func fontFamilies(including current: String) -> [String] {
+        var all = NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }
+        if !BubbleSettings.builtInFamilies.contains(where: { $0.id == current }), !all.contains(current) { all.insert(current, at: 0) }
+        return all
     }
 
     var safetySection: some View {

@@ -290,7 +290,7 @@ struct PillTextButton: ButtonStyle {
 public struct BubbleShape: Shape {
     public var tailOnLeft: Bool
     public func path(in r: CGRect) -> Path {
-        let tail: CGFloat = 8
+        let tail = Theme.Bubble.tail
         let rect = CGRect(x: tailOnLeft ? r.minX + tail : r.minX, y: r.minY, width: r.width - tail, height: r.height)
         var p = Path(roundedRect: rect, cornerRadius: min(Theme.Radius.bubble, rect.height / 2), style: .continuous)
         let cy = r.midY
@@ -312,26 +312,53 @@ public struct SpeechBubble: View {
     public let time: Double
     public let tailOnLeft: Bool
 
+    public init(bubble: BuddyModel.Bubble, time: Double, tailOnLeft: Bool) {
+        self.bubble = bubble
+        self.time = time
+        self.tailOnLeft = tailOnLeft
+    }
+
+    /// Outer size of the bubble for `settings`: text column, padding, tail.
+    static func width(_ s: BubbleSettings) -> CGFloat { s.textWidth + 2 * Theme.Bubble.padding + Theme.Bubble.tail }
+    static func height(_ s: BubbleSettings) -> CGFloat { s.pageHeight + 2 * verticalPadding(s) }
+    static func verticalPadding(_ s: BubbleSettings) -> CGFloat { 9 + CGFloat(s.size) * 0.1 }
+
     public var body: some View {
-        let shown = String(bubble.text.prefix(bubble.visible(at: time)))
-        HStack(spacing: 1) {
-            Text(shown)
-                .font(Theme.Typography.bubble)
+        let s = bubble.settings
+        let opacity = bubble.opacity
+        let B = Theme.Bubble.self
+        HStack(alignment: .lastTextBaseline, spacing: 1) {
+            // The whole page is laid out from the start (the rest is clear),
+            // so typing never reflows lines or resizes the bubble.
+            (Text(bubble.shown) + Text(bubble.page.dropFirst(bubble.shown.count)).foregroundColor(.clear))
+                .font(s.font)
+                .lineSpacing(s.lineSpacing)
                 .foregroundStyle(bubble.style == .transcript ? Theme.Palette.ink2 : Theme.Palette.ink)
             if bubble.style == .transcript {
-                Rectangle().fill(Theme.Palette.canopy).frame(width: 1.5, height: 15)
+                Rectangle().fill(Theme.Palette.canopy).frame(width: 1.5, height: s.size + 1.5)
                     .opacity(time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
             }
         }
-        .lineLimit(4)
-        .frame(maxWidth: 240 - 24, alignment: .leading)
+        .frame(maxWidth: s.textWidth, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 9)
-        .padding(.leading, 12 + (tailOnLeft ? 8 : 0))
-        .padding(.trailing, 12 + (tailOnLeft ? 0 : 8))
+        .padding(.vertical, Self.verticalPadding(s))
+        .padding(.leading, B.padding + (tailOnLeft ? B.tail : 0))
+        .padding(.trailing, B.padding + (tailOnLeft ? 0 : B.tail))
+        .overlay(alignment: .bottomTrailing) {
+            if bubble.hasMore || bubble.pageIndex > 0 {
+                // Pages: a dot per page shown so far (the last few), the open one while more follows.
+                HStack(spacing: 3) {
+                    ForEach(max(0, bubble.pageIndex - (B.maxDots - 1))...bubble.pageIndex, id: \.self) { i in
+                        Circle().fill(i == bubble.pageIndex ? Theme.Palette.canopy : Theme.Palette.ink3).frame(width: B.dot, height: B.dot)
+                    }
+                    if bubble.hasMore { Circle().stroke(Theme.Palette.ink3, lineWidth: 1).frame(width: B.dot, height: B.dot) }
+                }
+                .padding(.trailing, B.padding + (tailOnLeft ? 0 : B.tail)).padding(.bottom, B.dot)
+            }
+        }
         .floatingSurface(BubbleShape(tailOnLeft: tailOnLeft), material: .regularMaterial)
-        .opacity(bubble.opacity(at: time))
-        .offset(y: -4 * (1 - bubble.opacity(at: time)))
+        .opacity(opacity)
+        .offset(y: Theme.Motion.reduce ? 0 : -4 * (1 - opacity))
         .accessibilityHidden(true)
     }
 }
