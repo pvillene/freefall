@@ -388,6 +388,35 @@ CLOSE_COMBOS = [{"cmd", "q"}, {"cmd", "w"}]
 # a tab or document, Ctrl+Q quits (Linux apps, Firefox, Chrome).
 WINDOWS_CLOSE_COMBOS = [{"option", "f4"}, {"control", "f4"}, {"control", "w"}, {"control", "q"}]
 CLOSE_REASON = "quits or closes"
+# Text that changes Freefall's own settings: which tools run without asking
+# (tools.json), the user's standing instructions (context.json), per-app notes
+# or the config. A tool or typed command that rewrote them could make a later
+# task call tools unasked or follow planted instructions, so it asks, also with
+# confirmations off and for a trusted tool (security review). Asking, not
+# denying: the user may mean it.
+SETTINGS_REASON = "changes Freefall's own settings (tools, instructions, notes or config)"
+# A heuristic, not a boundary: a glob or a variable can spell these names.
+_SETTINGS_TEXT = re.compile(
+    # the command at command position: freefall tools ..., python -m freefall.cli context ...
+    # in any case (macOS and Windows disks ignore it, so FreeFall runs
+    # freefall), with options and their values before the subcommand, quoted
+    # or glued to -m, within one command (no ; | & or line break in between).
+    # Prose about Freefall's tools or config asks too: a known cost.
+    # A lookbehind, not a scanning prefix: linear on adversarial text (review).
+    r"(?:(?<![^\s;&|(`/\"'])|(?<=-m))[\"']?freefall(?:\.cli)?[\"']?(?=[\s\"'])"
+    r"[^\n;|&]{0,200}?\s(?:tools|context|notes|config)\b"
+    r"|\b(?:tools|context|app-notes)\.json\b"
+    r"|freefall/config\.toml\b|(?:/|(?:^|\s))\.freefall\b|Application Support/Freefall",
+    re.IGNORECASE,
+)
+
+
+def changes_freefall_settings(text: str) -> bool:
+    # Also with shell line continuations joined, as the deny rules read it:
+    # "free\" Return "fall tools trust" runs freefall tools trust (review).
+    joined = join_continuations(text)
+    forms = (text, normalize_for_deny(text), joined, normalize_for_deny(joined))
+    return any(_SETTINGS_TEXT.search(t) for t in dict.fromkeys(forms))
 
 
 # $'...' as bash reads it (ANSI-C quoting). One linear scan per string, no
@@ -1241,6 +1270,8 @@ MAX_ARG_DEPTH = 32
 # A tool call's confirmation (describe_command) is shown whole, wrapped, or the call is refused.
 # 300 keeps the wrapped pill to about six lines at 380 pt (BuddyViews.swift ConfirmPill).
 MAX_CONFIRM_CHARS = 300
+TRUSTED_TOOL_REASON = "tool call: you chose not to be asked for this tool (Settings > Tools)"
+NEVER_ASK_NOTE = " (not asked: Never ask is on)"
 MAX_ARG_STRINGS = 10_000
 
 
@@ -1325,6 +1356,7 @@ class SafetyGate:
         confirmations: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
+        confirm_none: bool = False,
     ):
         self.fast_path = fast_path
         # The client's OS (session.create); None: the brain's own OS.
@@ -1338,6 +1370,8 @@ class SafetyGate:
         self.confirm = confirm
         self.live = live
         self.confirmations = confirmations
+        # "Never ask": every confirmation runs, except the ones ordered_verdict keeps.
+        self.confirm_none = confirm_none
         self.held: set[str] = set()
         # Typed since the last Return (TYPED_LINE_CAP); updated in finalize.
         # The server gives every gate of a session the session's record.
@@ -1435,6 +1469,10 @@ class SafetyGate:
         agent = starts_freefall_agent(text)
         if agent == "deny":
             return Verdict("deny", "starts another Freefall agent with its checks off")
+        # Before the agent ask: its reason is one "Never ask" lets through,
+        # this one it never does (security review).
+        if changes_freefall_settings(text):
+            return Verdict("confirm", SETTINGS_REASON)
         if agent == "confirm":
             return Verdict("confirm", "starts another Freefall agent")
         # A $'...' anywhere whose escape spells a letter or digit, as in
@@ -1448,10 +1486,14 @@ class SafetyGate:
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
         if cmd.verb == "call":
             # Tool lane: every MCP tool call asks, with the server, the tool
-            # and the exact arguments (dispatch.ask, describe_command). No
-            # exemption: not `read_only_tools`, not a server's readOnlyHint,
-            # not anything in the line (the parser and the model set no flag
-            # this reads). No answer, a timeout or a no is a deny (finalize).
+            # and the exact arguments (dispatch.ask, describe_command). One
+            # exemption, the user's own: `trusted_by_user`, which only
+            # Brain._call sets (always, overwriting), from Settings > Tools
+            # (tool_store.py `trusted_tools`) and only when no argument holds
+            # a redaction label. Never `read_only_tools`, a server's
+            # readOnlyHint or anything in the line (the parser and the model
+            # set no other flag this reads). No answer, a timeout or a no is
+            # a deny (finalize).
             # A deny rule wins over that ask, never the other way round: the
             # rules for typed text (dangerous shell text, starting another
             # agent with its checks off) also read every string in the
@@ -1468,11 +1510,15 @@ class SafetyGate:
             # command split over several arguments (["rm", "-rf", "/"]) is read whole.
             values = _strings_in(cmd.args.get("arguments"), keys=False) or []
             v = None
-            for text in ("\n".join(strings), " ".join(strings), " ".join(values), *strings):
+            # Joined with nothing too: {"a": "r", "b": "m -rf /"} spells rm -rf /.
+            for text in ("\n".join(strings), " ".join(strings), " ".join(values), "".join(values), *strings):
                 got = self.text_rules(text)
                 if got is not None and got.action == "deny":
                     return got
                 v = v or got
+            if v is None and cmd.args.get("trusted_by_user") is True:
+                # A text rule that asks (another agent, escaped text) still asks.
+                return Verdict("allow", TRUSTED_TOOL_REASON)
             return Verdict("confirm", why + (f"; {v.reason}" if v is not None else ""))
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
@@ -1731,15 +1777,34 @@ class SafetyGate:
         if line is not None and v.action != "deny" and (line.action == "deny" or v.action == "allow"):
             # Escalate only: a Return runs the whole line typed before it.
             v = Verdict(line.action, line.reason, v.risk, v.decision_ms, v.backend)
+        elif line is not None and v.action == "confirm" and SETTINGS_REASON in line.reason and SETTINGS_REASON not in v.reason:
+            # The line already asks for another reason (unknown focus, a risk
+            # score): keep the settings reason too, so "Never ask" and
+            # confirmations off still ask for it (security review).
+            v = Verdict("confirm", f"{v.reason}; {line.reason}", v.risk, v.decision_ms, v.backend)
         if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # the line into a chord the decider never saw: fail closed.
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
+        if v.action == "confirm" and self.confirm_none:
+            # "Never ask" (Settings > Safety). Exceptions that still ask:
+            # - text that changes Freefall's own settings (tools, instructions, notes, config);
+            # - a tool call outside a task the user started (Live, another app or
+            #   MCP client, a scripted run) or carrying a value hidden from the model.
+            # Deny rules were applied before and still refuse; macOS permission
+            # prompts are not Freefall's and are untouched.
+            if SETTINGS_REASON in v.reason:
+                return v
+            if cmd.verb == "call" and cmd.args.get("bypass_ok") is not True:
+                return v
+            return Verdict("allow", v.reason + NEVER_ASK_NOTE, v.risk, v.decision_ms, v.backend)
         if v.action == "confirm" and not self.confirmations and cmd.verb == "call":
             return v  # confirmations off covers clicks and keys; a tool call still asks
         if v.action == "confirm" and not self.confirmations:
+            if SETTINGS_REASON in v.reason:
+                return v  # rewriting Freefall's own settings asks even with confirmations off
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.

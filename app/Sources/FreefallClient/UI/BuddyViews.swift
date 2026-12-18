@@ -201,9 +201,12 @@ public struct ConfirmPill: View {
     public var hovering = false
     public var onApprove: (BuddyModel.ConfirmSource) -> Void
     public var onCancel: () -> Void
+    /// "Always allow" this MCP tool; nil when the brain did not offer it.
+    public var onRemember: ((BuddyModel.ConfirmSource) -> Void)?
 
     public init(summary: String, remaining: Double, total: Double, hovering: Bool = false,
-                onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void)
+                onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void,
+                onRemember: ((BuddyModel.ConfirmSource) -> Void)? = nil)
     {
         self.summary = summary
         self.remaining = remaining
@@ -211,6 +214,13 @@ public struct ConfirmPill: View {
         self.hovering = hovering
         self.onApprove = onApprove
         self.onCancel = onCancel
+        self.onRemember = onRemember
+    }
+
+    /// The answers left to right. "Always allow" sits in the middle, never
+    /// where Now is on every other pill, so a click from habit allows once.
+    public static func buttonTitles(remember: Bool) -> [String] {
+        remember ? ["Deny", "Always allow", "Allow once"] : ["Cancel", "Now"]
     }
 
     public var body: some View {
@@ -237,12 +247,19 @@ public struct ConfirmPill: View {
             }
             Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
-            Button("Cancel", action: onCancel)
+            let titles = Self.buttonTitles(remember: onRemember != nil)
+            Button(titles[0], action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
                 .keyboardShortcut(.cancelAction)
+            if let onRemember {
+                // Stops asking for this tool; Settings > Tools lists it and takes it back.
+                Button(titles[1]) { onRemember(Self.buttonSource()) }
+                    .buttonStyle(PillTextButton(color: Theme.Palette.hold, filled: false))
+                    .help("Don't ask again for this tool. Settings > Tools takes it back.")
+            }
             // No Return shortcut: a Return still on its way from the agent's
             // own typed line must never approve. Esc still cancels.
-            Button("Now") { onApprove(Self.buttonSource()) }
+            Button(titles.last ?? "Now") { onApprove(Self.buttonSource()) }
                 .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
         }
         .padding(.leading, 6)
@@ -255,6 +272,11 @@ public struct ConfirmPill: View {
         .accessibilityLabel("Freefall wants to \(summary.lowercased()) in \(secs) seconds")
         .accessibilityAction(named: "Cancel", onCancel)
         .accessibilityAction(named: "Do it now") { onApprove(.accessibility) }
+        .accessibilityActions {
+            if let onRemember {
+                Button("Always allow this tool") { onRemember(.accessibility) }
+            }
+        }
     }
 
     /// Confirmations the brain words as "MCP tool call: server S, tool T,

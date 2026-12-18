@@ -15,7 +15,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Awaitable, Callable, TextIO, Protocol
 
 from .. import mcp_trace
 from ..act.events import HeldState, OSEvent
@@ -23,6 +23,7 @@ from ..act.executor import ExecResult
 from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
+from ..context_prefs import ContextPrefs
 from .. import draw
 from ..commands import (
     GUIDE_VERBS,
@@ -46,6 +47,7 @@ from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, unreadable_reply
 from ..redact import error_text
 from ..safety.gate import (
+    TRUSTED_TOOL_REASON,
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
     FOCUS_KEYS,
@@ -474,6 +476,17 @@ class Brain:
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
+        # What the user chose to send each turn (Settings > Context,
+        # context_prefs.py); the default is everything, as always.
+        self.context_prefs = ContextPrefs()
+        # The user started this work themselves (typed, spoken, their own Live
+        # session, a terminal run). Only then does a tool they trust run
+        # without asking: a task an MCP client, a routine or a model started
+        # asks for every call (security review: trust must not reach them).
+        self.user_origin = False
+        # Called with each turn's exact context (Session: `context.sent` to
+        # the app that started the brain); None: nobody is shown it.
+        self.on_context: Callable[[dict], Awaitable[None]] | None = None
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
@@ -615,6 +628,8 @@ class Brain:
         """Resolve 'this/that' to an AX element near the cursor via `target`."""
         if not DEICTIC.search(utterance) or not self.ax_chain or not self.cursor or frame.display is None:
             return
+        if not self.context_prefs.on("cursor"):
+            return  # the pointer is not sent (Settings > Context)
         try:
             gx, gy = self.cursor()
             chain = self.ax_chain(gx, gy)
@@ -1543,7 +1558,8 @@ class Brain:
     async def _call(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
         """Gate and run one tool call (`refuses_call` passed). The gate asks
         for every call, showing the server, the tool and the JSON that will
-        be sent; a deny rule, a no, a timeout or no answer means no call. Dry-run plans the
+        be sent, unless the user chose not to be asked for this tool
+        (Settings > Tools); a deny rule, a no, a timeout or no answer means no call. Dry-run plans the
         call and never makes it. The result, or the error, goes to the
         planner on the next turn as fenced untrusted text."""
         a = cmd.args
@@ -1559,12 +1575,25 @@ class Brain:
         a["asks_because"] = (
             f"the arguments carry {', '.join(hidden[:3])}, hidden from the model" if hidden else tool.asks_because
         )
+        # Set here only, from the stored Settings > Tools choice, never from
+        # the line: a value the model never saw always asks (safety/gate.py).
+        # The user's own task, nothing hidden: the only calls "Never ask" and
+        # "Allow & remember" may cover (safety/gate.py, server/dispatch.py).
+        a["bypass_ok"] = self.user_origin is True and not hidden
+        a["trusted_by_user"] = bool(tool.trusted) and a["bypass_ok"]
+        a["tool_digest"] = tool.digest  # what "Allow & remember" would trust
+        a["lane_id"] = id(self.tools)  # the lane this call runs on (ToolSource.adopt_trust)
         self._tool_calls += 1
         context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
         verdict = await self._finalize(cmd, await self.gate.assess(cmd, frame, context))
         timing.extra["verdict"] = verdict.action
         timing.dispatched_t = self.clock.now()
-        record = dict(server=tool.server, tool=tool.name, arguments=a["arguments"])
+        # Whether this call ran without asking because the user trusts the
+        # tool, so the run log tells it from a confirmed one.
+        record = dict(
+            server=tool.server, tool=tool.name, arguments=a["arguments"],
+            trusted=verdict.reason == TRUSTED_TOOL_REASON,
+        )
         if verdict.action == "deny":
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
@@ -1580,7 +1609,10 @@ class Brain:
         if self.cfg.dry_run or verdict.action != "allow":
             # Only an "allow" runs. A "confirm" nobody answered (dry-run, or a
             # gate that is not live) is a plan, whatever cfg.dry_run says.
-            status = "planned, not run: dry-run" + (", would ask user" if verdict.action == "confirm" else "")
+            # The same words for a trusted tool: the planner is not told which
+            # tools run unattended (security review).
+            unasked = verdict.action == "allow" and verdict.reason == TRUSTED_TOOL_REASON
+            status = "planned, not run: dry-run" + (", would ask user" if verdict.action == "confirm" or unasked else "")
             self.feedback.append(f"{name} was not called (dry-run), so it has no result. Go on with the task.")
         else:
             start = time.monotonic()
@@ -1819,6 +1851,26 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
+    async def _show_context(self, turn: int, messages: list, images: list, instructions: bool) -> None:
+        """Hand the turn's exact text to `on_context` (the app's Settings >
+        Context view). Never fails the turn: showing it is best effort."""
+        payload = dict(
+            turn=turn,
+            system=messages[0].content,
+            text=messages[1].content,
+            images=[
+                {"width": int(getattr(i, "width", 0)), "height": int(getattr(i, "height", 0)),
+                 "bytes": len(getattr(i, "jpeg", b"") or b"")}
+                for i in images
+            ],
+            excluded=self.context_prefs.excluded(),
+            instructions=instructions,
+        )
+        try:
+            await self.on_context(payload)
+        except Exception as exc:
+            self.print(f"context view: {type(exc).__name__}")
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -1865,8 +1917,13 @@ class Brain:
                 self.print(f"tools: {problem}")
                 self._log("tool_server_error", error=problem)
             offered = self.tools.lines()
-        cursor_px = self._cursor_px(frame)
+        prefs = self.context_prefs
+        cursor_px = self._cursor_px(frame) if prefs.on("cursor") else None
+        # The table still feeds the safety gate (self.table); only the planner
+        # goes without it when the user left it out (Settings > Context).
+        shown_table = table if prefs.on("elements") else None
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        tasks_on = prefs.on("tasks")
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1875,23 +1932,33 @@ class Brain:
             held=self.executor.held.describe(),
             confirmed=self.confirmed,
             feedback=self.feedback,
-            tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
-            transcript=self.transcript,
+            tasks_summary=self.tasks.summary() if tasks_on else "",
+            # notes(None) includes every task
+            notes=self.tasks.notes(a.id) if tasks_on and a and a.status != "done" else [],
+            transcript=self.transcript if prefs.on("transcript") else None,
             cursor_px=cursor_px,
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
+            elements=shown_table.lines(self.space) if shown_table else None,
+            elements_truncated=bool(shown_table and shown_table.truncated),
             guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            app_notes=(
+                self.app_notes.for_app(self.notes_app()) if self.app_notes and prefs.on("app_notes") else None
+            ),
             tool_output=self.tool_output,
+            instructions=prefs.instructions if prefs.instructions_due(turn) else "",
         )
         context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+        # Private hints (the user's memory), per-app notes and the user's own
+        # instructions reach the model but never the run log.
         logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            **{
+                **parts,
+                "hints": [h for h in self.hints if h not in self.private_hints],
+                "app_notes": None,
+                "instructions": "",
+            }
         )
         self.feedback = []
         shown_output, self.tool_output = self.tool_output, []
@@ -1900,7 +1967,7 @@ class Brain:
         prompt = system_prompt(
             self.space,
             pointer=self.pointer is not None and not self.cfg.guide,
-            elements=bool(table),
+            elements=bool(shown_table),
             guide=self.cfg.guide,
             platform=self.cfg.platform,
             language=self.cfg.language,
@@ -1909,6 +1976,8 @@ class Brain:
             draw_visible=self.cfg.draw_visible,
         )
         messages = [Message("system", prompt + tools_prompt(offered)), Message("user", context)]
+        if self.on_context is not None:
+            await self._show_context(turn, messages, images, bool(parts["instructions"]))
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -1927,7 +1996,7 @@ class Brain:
             width=frame.width,
             height=frame.height,
             space=self.space,
-            elements=table if table else None,
+            elements=shown_table if shown_table else None,
             calls=bool(offered),  # no tool offered: `call` stays prose
         )
         queue: asyncio.Queue = asyncio.Queue()

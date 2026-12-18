@@ -26,6 +26,7 @@ from typing import Any
 from PIL import Image, ImageChops
 
 from .. import draw, mcp_trace
+from ..context_prefs import instructions_hint
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
@@ -562,7 +563,23 @@ class LiveAgent:
 
     async def start(self) -> None:
         mcp = await self._mcp_specs()
-        await self.backend.connect(LIVE_PROMPT + (MCP_TOOLS_PROMPT if mcp else ""), TOOLS + mcp)
+        prompt = LIVE_PROMPT + (MCP_TOOLS_PROMPT if mcp else "")
+        # The user's own instructions (Settings > Context): once, at the start.
+        # A Live session keeps its instructions for its whole length, so the
+        # planner's "how often" does not apply; the planner sections do not
+        # either (Live gets no memory, notes or element table in its text).
+        prefs = getattr(self.s, "context_prefs", None)
+        instructions = prefs().instructions if callable(prefs) else ""
+        if instructions:
+            prompt += "\n\n" + instructions_hint(instructions)
+        await self.backend.connect(prompt, TOOLS + mcp)
+        shown = getattr(self.s, "live_context_sent", None)
+        if callable(shown):
+            try:  # best effort: showing it never stops Live
+                await shown(prompt, [getattr(t, "name", str(t)) for t in TOOLS + mcp],
+                            getattr(self.backend, "max_fps", None), bool(instructions))
+            except Exception:
+                pass
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),

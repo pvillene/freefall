@@ -30,6 +30,8 @@ public enum EventType {
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
+    /// One planner turn's exact text, for Settings > Context (`context.view`).
+    public static let contextSent = "context.sent"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"
     public static let commands = "computer.commands"
@@ -113,14 +115,21 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     public var target_app: String?
     /// "screen" (whole display) or "app" (Private mode: only target_app's windows).
     public var capture: String?
-    /// false: the user turned confirmations off; the brain never asks.
+    /// false: the user turned confirmations off for clicks and keys. The brain
+    /// still asks before quitting an app or closing a window, and before
+    /// every tool call unless the user chose otherwise for that tool
+    /// (Settings > Tools). Deny rules always apply.
     public var confirmations: Bool?
+    /// true: "Never ask" (owner only). No Freefall confirmation, except text
+    /// that changes Freefall's own settings and tool calls outside a task the
+    /// user started. Deny rules always apply; macOS prompts are not Freefall's.
+    public var confirm_none: Bool?
     /// Optional features this client implements: "ax.query", "live", "voice.out",
     /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames).
     public var capabilities: [String]?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
-                capture: CaptureMode = .defaultMode, confirmations: Bool = true,
+                capture: CaptureMode = .defaultMode, confirmations: Bool = true, confirmNone: Bool = false,
                 capabilities: [String]? = Freefall.capabilities) {
         self.client = client
         self.displays = displays
@@ -130,6 +139,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
         self.target_app = targetApp
         self.capture = capture.rawValue
         self.confirmations = confirmations ? nil : false
+        self.confirm_none = confirmNone ? true : nil
         self.capabilities = capabilities
     }
 }
@@ -227,6 +237,27 @@ public struct LiveState: Codable, Equatable, Sendable {
     public var provider: String?
     public var fps: Double?
     public var error: String?
+}
+
+/// `context.sent`: what the planner got on one turn, exactly (Settings > Context).
+/// The brain sends it only to the app that started it, and never logs it.
+public struct ContextSent: Codable, Equatable, Sendable {
+    public struct Image: Codable, Equatable, Sendable {
+        public var width: Int
+        public var height: Int
+        public var bytes: Int
+    }
+    /// "planner" (nil from an older brain) or "live": what a Live session
+    /// started with; its voice and frames are never shown.
+    public var source: String?
+    public var turn: Int
+    public var system: String
+    public var text: String
+    public var images: [Image]
+    /// Sections the user left out (Settings > Context keys).
+    public var excluded: [String]
+    /// Whether the user's custom instructions were written into this turn.
+    public var instructions: Bool
 }
 
 public struct LiveTranscript: Codable, Equatable, Sendable {
@@ -397,9 +428,12 @@ public struct DrawEvent: Codable, Equatable, Sendable {
 public struct ConfirmReply: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var approved: Bool
-    public init(confirmID: String, approved: Bool) {
+    /// "Allow & remember": also stop asking for this MCP tool (only when offered).
+    public var remember: Bool?
+    public init(confirmID: String, approved: Bool, remember: Bool = false) {
         self.confirm_id = confirmID
         self.approved = approved
+        self.remember = approved && remember ? true : nil
     }
 }
 
@@ -583,11 +617,15 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var cmd_id: String?
     public var summary: String
     public var countdown_s: Double
-    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
+    /// The brain offers "Allow & remember" for this ask (an MCP tool call in a
+    /// task the user started, for a tool stored in Settings > Tools).
+    public var remember: Bool?
+    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double, remember: Bool? = nil) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID
         self.summary = summary
         self.countdown_s = countdown
+        self.remember = remember
     }
 }
 

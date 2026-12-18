@@ -8,8 +8,10 @@ else on the server is offered or callable. Freefall is the MCP client here;
 What the lane does, and what it leaves to the brain and the safety gate:
 - `ready()` connects to each server once, lists its tools and keeps the
   allowed ones with their annotations. A server that fails offers nothing.
-- Every call asks first (safety/gate.py), whatever the tool. In this build
-  no tool is exempt: neither `read_only_tools` in the config nor a server's
+- Every call asks first (safety/gate.py), whatever the tool, unless the
+  user turned "Ask before each call" off for that tool in Settings > Tools
+  (tool_store.py `trusted_tools`, Tool.trusted). Nothing else exempts a
+  call: neither `read_only_tools` in the config nor a server's
   `readOnlyHint` lets a call run without the user's yes. The hint is only
   shown, as the server's own (unverified) claim.
 - `call()` opens a connection for one call and closes it. A stdio server is
@@ -28,6 +30,7 @@ the arguments is named in the confirmation.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -35,7 +38,7 @@ import secrets
 import time
 import unicodedata
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from .redact import error_text, redact, remember_env
@@ -61,11 +64,16 @@ class Tool:
     name: str
     description: str  # the server's text, one line, cut
     schema: str  # compact input schema for the prompt
-    asks_because: str  # shown in the confirmation: every call asks
+    asks_because: str  # shown in the confirmation (a trusted tool's call shows none)
 
-    # No call skips the confirmation in this build (safety/gate.py). Kept as
-    # a field, always False, so a later "don't ask" design has one place.
+    # A server's read-only claim never skips the confirmation (safety/gate.py).
     read_only: bool = False
+    # The user turned "Ask before each call" off for this tool in Settings >
+    # Tools (tool_store.py `trusted_tools`). Only the stored file sets it,
+    # never the server, the model or the config file; deny rules still apply.
+    trusted: bool = False
+    # definition_digest() of what the server offers now ("Allow & remember").
+    digest: str = field(default="", compare=False)
     # The server's JSON schema for the arguments, for Live's function
     # declarations (None when too large or not an object schema).
     input_schema: dict | None = field(default=None, compare=False)
@@ -73,6 +81,9 @@ class Tool:
     @property
     def line(self) -> str:
         """One prompt line: how to call it, that it asks, what it is for."""
+        # The same words for every tool, trusted or not: the model is not told
+        # which tools run unattended (security review), so injected text cannot
+        # pick them out.
         return f"call {self.server}.{self.name} {self.schema}   (asks the user first) {self.description}".rstrip()
 
 
@@ -96,7 +107,24 @@ def compact_schema(schema: object) -> str:
     return _one_line("{" + ", ".join(parts) + "}", MAX_SCHEMA_CHARS)
 
 
-def _tool(server: str, t: Any) -> Tool:
+def definition_digest(t: Any) -> str:
+    """What the user saw when they chose not to be asked for a tool: its
+    name, full description, input schema and annotations, hashed. Trust holds
+    only while the server offers the same definition (tool_store.py
+    `trusted_digests`); a server that changes the tool asks again."""
+    a = getattr(t, "annotations", None)
+    if a is not None and hasattr(a, "model_dump"):
+        a = a.model_dump(exclude_none=True)
+    data = {
+        "name": getattr(t, "name", None),
+        "description": getattr(t, "description", None),
+        "input_schema": getattr(t, "inputSchema", None),
+        "annotations": a,
+    }
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _tool(server: str, t: Any, trusted: bool = False) -> Tool:
     """An offered tool. Its annotations only word the confirmation: a
     server's readOnlyHint is a claim, never a reason not to ask."""
     a = getattr(t, "annotations", None)
@@ -112,6 +140,8 @@ def _tool(server: str, t: Any) -> Tool:
         _one_line(t.description, MAX_DESCRIPTION_CHARS),
         compact_schema(t.inputSchema),
         why,
+        trusted=trusted,
+        digest=definition_digest(t),
         input_schema=_live_schema(t.inputSchema),
     )
 
@@ -234,12 +264,19 @@ class ToolLane:
 
     async def _list(self, server: str) -> list[Tool]:
         allowed = set(self.servers[server]["enabled_tools"])
+        # name -> digest of the definition the user trusted (tool_store.py).
+        digests = self.servers[server].get("trusted_digests", {})
+        trusted = {n: d for n, d in digests.items() if n in allowed and n in self.servers[server].get("trusted_tools", [])}
         found, cursor = [], None
         async with asyncio.timeout(CONNECT_TIMEOUT_S):
             async with self._session(server) as session:
                 for _ in range(10):  # pages
                     page = await session.list_tools(cursor)
-                    found += [_tool(server, t) for t in page.tools if t.name in allowed]
+                    found += [
+                        _tool(server, t, t.name in trusted and definition_digest(t) == trusted[t.name])
+                        for t in page.tools
+                        if t.name in allowed
+                    ]
                     cursor = page.nextCursor
                     if not cursor:
                         break
@@ -328,6 +365,7 @@ async def probe(spec: dict[str, Any]) -> list[dict[str, Any]]:
                             "description": _one_line(t.description, MAX_DESCRIPTION_CHARS),
                             "read_only_hint": getattr(a, "readOnlyHint", None) is True,
                             "destructive_hint": getattr(a, "destructiveHint", None) is not False,
+                            "digest": definition_digest(t),
                         }
                     )
                 cursor = page.nextCursor
@@ -342,7 +380,12 @@ def configured_servers(cfg) -> tuple[dict[str, dict[str, Any]], list[str]]:
     both keeps the config file's entry. Returns (servers, problems)."""
     from .tool_store import ToolStore
 
-    servers = dict(getattr(cfg, "mcp_servers", None) or {})
+    # "Don't ask" lives only in Settings > Tools (tools.json): a config file,
+    # which a cloned repo may supply, never marks a tool trusted.
+    servers = {
+        name: {k: v for k, v in spec.items() if k not in ("trusted_tools", "trusted_digests")}
+        for name, spec in (getattr(cfg, "mcp_servers", None) or {}).items()
+    }
     problems: list[str] = []
     data_dir = getattr(cfg, "data_dir", "") or ""
     if data_dir.strip():
@@ -394,6 +437,43 @@ class ToolSource:
         if failed_at is not None and time.monotonic() - failed_at >= RELIST_AFTER_S:
             self._sig = object()  # matches no signature: lane() builds a new lane
         return self.lane()
+
+    def adopt_trust(
+        self, server: str, tool: str, digest: str, stored: dict | None = None,
+        *, lane_id: int | None = None, sig_before: object = None, sig_after: object = None,
+    ) -> None:
+        """The brain itself just stored "don't ask" for one tool ("Allow &
+        remember"): the current lane takes the change instead of counting as
+        stale, so the task goes on and later calls of that tool run unasked.
+        Only the task's own lane (`lane_id`), and only when nothing else
+        changed tools.json since that lane was built (`sig_before`, read just
+        before the write): otherwise the lane goes stale as usual, so a
+        change the user made in Settings meanwhile is never undone."""
+        lane = self._lane
+        if lane is None or server not in lane.servers or id(lane) != lane_id:
+            return
+        # self._sig is what the lane was built from: equal to the signature read
+        # just before the write means nothing else had changed tools.json.
+        if sig_before is None or self._sig != sig_before:
+            return
+        spec = lane.servers[server]
+        if stored is None or (spec.get("command"), list(spec.get("args", []))) != (
+            stored.get("command"), list(stored.get("args", []))
+        ):
+            return  # the lane runs another program under that name (the config file's): it keeps asking
+        spec["trusted_tools"] = list(dict.fromkeys([*spec.get("trusted_tools", []), tool]))
+        spec["trusted_digests"] = {**spec.get("trusted_digests", {}), tool: digest}
+        known = (lane.tools or {}).get((server, tool))
+        if known is not None and known.digest == digest:
+            lane.tools[(server, tool)] = replace(known, trusted=True)
+        # The signature of our own write (read under the store's lock), not a
+        # fresh read: a change landing after it still makes the lane stale.
+        built = self._sig = sig_after if sig_after is not None else self._signature()
+        lane.current = lambda: self._signature() == built
+
+    def lane_spec(self, server: str) -> dict | None:
+        """The spec the current lane runs for `server` (config file or Settings)."""
+        return (self._lane.servers.get(server) if self._lane is not None else None)
 
     def lane(self) -> ToolLane | None:
         sig = self._signature()
