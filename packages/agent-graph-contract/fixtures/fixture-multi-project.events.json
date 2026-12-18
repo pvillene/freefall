@@ -1,0 +1,496 @@
+{
+  "contract": "agent-graph/v0",
+  "source": {
+    "kind": "fixture",
+    "label": "FIXTURE — synthetic sample, not real Orca data",
+    "fixture": true
+  },
+  "events": [
+    {
+      "type": "project.declared",
+      "at": "2026-12-17T09:00:00.000Z",
+      "projectId": "fixture-proj-brain",
+      "name": "Fixture · Brain (Python)"
+    },
+    {
+      "type": "project.declared",
+      "at": "2026-12-17T09:00:00.000Z",
+      "projectId": "fixture-proj-macos",
+      "name": "Fixture · macOS app"
+    },
+    {
+      "type": "project.declared",
+      "at": "2026-12-17T09:00:00.000Z",
+      "projectId": "fixture-proj-atlas",
+      "name": "Fixture · Agent Atlas web"
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:01:00.000Z",
+      "agentId": "fixture-agent-brain-lead",
+      "projectId": "fixture-proj-brain",
+      "label": "Lead · MCP tool lane",
+      "runtime": "claude",
+      "sessionId": "fixture-sess-brain-lead",
+      "worktree": {
+        "path": "/fixture/worktrees/brain-mcp-lane",
+        "branch": "fixture/mcp-tool-lane"
+      },
+      "terminal": "fixture-term-brain-lead"
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:01:00.000Z",
+      "agentId": "fixture-agent-brain-lead",
+      "status": "running"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:02:00.000Z",
+      "taskId": "fixture-task-brain-1",
+      "agentId": "fixture-agent-brain-lead",
+      "title": "Trace MCP calls end to end"
+    },
+    {
+      "type": "task.progress",
+      "at": "2026-12-17T09:20:00.000Z",
+      "taskId": "fixture-task-brain-1",
+      "done": 3,
+      "total": 5
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:03:00.000Z",
+      "taskId": "fixture-task-brain-2",
+      "agentId": "fixture-agent-brain-lead",
+      "title": "Review per-server timeouts"
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:05:00.000Z",
+      "agentId": "fixture-agent-brain-sub-tests",
+      "projectId": "fixture-proj-brain",
+      "label": "Sub · pytest runner",
+      "runtime": "claude",
+      "parentAgentId": "fixture-agent-brain-lead"
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:05:00.000Z",
+      "agentId": "fixture-agent-brain-sub-tests",
+      "status": "running"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:06:00.000Z",
+      "taskId": "fixture-task-brain-3",
+      "agentId": "fixture-agent-brain-sub-tests",
+      "title": "Run tests/test_mcp_trace.py"
+    },
+    {
+      "type": "task.progress",
+      "at": "2026-12-17T09:28:00.000Z",
+      "taskId": "fixture-task-brain-3",
+      "done": 41,
+      "total": 60
+    },
+    {
+      "type": "agent.heartbeat",
+      "at": "2026-12-17T09:29:00.000Z",
+      "agentId": "fixture-agent-brain-sub-tests"
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:08:00.000Z",
+      "agentId": "fixture-agent-brain-sub-review",
+      "projectId": "fixture-proj-brain",
+      "label": "Sub · code reviewer",
+      "runtime": "codex",
+      "parentAgentId": "fixture-agent-brain-lead"
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:18:00.000Z",
+      "agentId": "fixture-agent-brain-sub-review",
+      "status": "done"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:08:00.000Z",
+      "taskId": "fixture-task-brain-4",
+      "agentId": "fixture-agent-brain-sub-review",
+      "title": "Review dispatch.py diff"
+    },
+    {
+      "type": "task.progress",
+      "at": "2026-12-17T09:17:00.000Z",
+      "taskId": "fixture-task-brain-4",
+      "done": 4,
+      "total": 4
+    },
+    {
+      "type": "task.status",
+      "at": "2026-12-17T09:18:00.000Z",
+      "taskId": "fixture-task-brain-4",
+      "status": "done"
+    },
+    {
+      "type": "agent.heartbeat",
+      "at": "2026-12-17T09:29:00.000Z",
+      "agentId": "fixture-agent-brain-lead"
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:02:00.000Z",
+      "agentId": "fixture-agent-macos-settings",
+      "projectId": "fixture-proj-macos",
+      "label": "Settings › Tools pane",
+      "runtime": "claude",
+      "sessionId": "fixture-sess-macos-settings",
+      "worktree": {
+        "path": "/fixture/worktrees/macos-settings",
+        "branch": "fixture/settings-tools"
+      },
+      "terminal": "fixture-term-macos-settings"
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:24:00.000Z",
+      "agentId": "fixture-agent-macos-settings",
+      "status": "waiting_input",
+      "note": "Needs approval: run swift test"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:03:00.000Z",
+      "taskId": "fixture-task-macos-1",
+      "agentId": "fixture-agent-macos-settings",
+      "title": "Wire tools.json reload"
+    },
+    {
+      "type": "task.progress",
+      "at": "2026-12-17T09:22:00.000Z",
+      "taskId": "fixture-task-macos-1",
+      "done": 2,
+      "total": 3
+    },
+    {
+      "type": "task.status",
+      "at": "2026-12-17T09:24:00.000Z",
+      "taskId": "fixture-task-macos-1",
+      "status": "waiting_input",
+      "note": "Approval requested"
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:04:00.000Z",
+      "agentId": "fixture-agent-macos-build",
+      "projectId": "fixture-proj-macos",
+      "label": "Release build",
+      "runtime": "codex",
+      "sessionId": "fixture-sess-macos-build"
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:15:00.000Z",
+      "agentId": "fixture-agent-macos-build",
+      "status": "failed",
+      "note": "xcodebuild exited 65"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:04:00.000Z",
+      "taskId": "fixture-task-macos-2",
+      "agentId": "fixture-agent-macos-build",
+      "title": "Build Freefall.app (debug)"
+    },
+    {
+      "type": "task.progress",
+      "at": "2026-12-17T09:14:00.000Z",
+      "taskId": "fixture-task-macos-2",
+      "done": 7,
+      "total": 12
+    },
+    {
+      "type": "task.status",
+      "at": "2026-12-17T09:15:00.000Z",
+      "taskId": "fixture-task-macos-2",
+      "status": "failed",
+      "note": "Signing step failed"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:04:00.000Z",
+      "taskId": "fixture-task-macos-3",
+      "agentId": "fixture-agent-macos-build",
+      "title": "Package DMG"
+    },
+    {
+      "type": "task.status",
+      "at": "2026-12-17T09:15:00.000Z",
+      "taskId": "fixture-task-macos-3",
+      "status": "skipped",
+      "note": "Upstream build failed"
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:06:00.000Z",
+      "agentId": "fixture-agent-macos-a11y",
+      "projectId": "fixture-proj-macos",
+      "label": "Accessibility audit",
+      "runtime": "claude",
+      "sessionId": "fixture-sess-macos-a11y",
+      "worktree": {
+        "path": "/fixture/worktrees/macos-settings",
+        "branch": "fixture/settings-tools"
+      },
+      "terminal": "fixture-term-macos-a11y"
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:07:00.000Z",
+      "agentId": "fixture-agent-macos-a11y",
+      "status": "running"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:07:00.000Z",
+      "taskId": "fixture-task-macos-4",
+      "agentId": "fixture-agent-macos-a11y",
+      "title": "Audit VoiceOver labels"
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:10:00.000Z",
+      "agentId": "fixture-agent-atlas-lead",
+      "projectId": "fixture-proj-atlas",
+      "label": "Lead · Turborepo setup",
+      "runtime": "claude",
+      "sessionId": "fixture-sess-atlas-lead",
+      "worktree": {
+        "path": "/fixture/worktrees/agent-atlas",
+        "branch": "fixture/agent-atlas"
+      },
+      "terminal": "fixture-term-atlas-lead"
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:10:00.000Z",
+      "agentId": "fixture-agent-atlas-lead",
+      "status": "running"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:10:00.000Z",
+      "taskId": "fixture-task-atlas-1",
+      "agentId": "fixture-agent-atlas-lead",
+      "title": "Scaffold workspaces"
+    },
+    {
+      "type": "task.progress",
+      "at": "2026-12-17T09:16:00.000Z",
+      "taskId": "fixture-task-atlas-1",
+      "done": 4,
+      "total": 4
+    },
+    {
+      "type": "task.status",
+      "at": "2026-12-17T09:16:00.000Z",
+      "taskId": "fixture-task-atlas-1",
+      "status": "done"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:11:00.000Z",
+      "taskId": "fixture-task-atlas-2",
+      "agentId": "fixture-agent-atlas-lead",
+      "title": "Data contract v0"
+    },
+    {
+      "type": "task.progress",
+      "at": "2026-12-17T09:27:00.000Z",
+      "taskId": "fixture-task-atlas-2",
+      "done": 2,
+      "total": 5
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:12:00.000Z",
+      "agentId": "fixture-agent-atlas-sub-ui",
+      "projectId": "fixture-proj-atlas",
+      "label": "Sub · semantic zoom UI",
+      "runtime": "claude",
+      "parentAgentId": "fixture-agent-atlas-lead",
+      "sessionId": "fixture-sess-atlas-sub-ui",
+      "terminal": "fixture-term-atlas-sub-ui"
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:12:00.000Z",
+      "agentId": "fixture-agent-atlas-sub-ui",
+      "status": "running"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:12:00.000Z",
+      "taskId": "fixture-task-atlas-3",
+      "agentId": "fixture-agent-atlas-sub-ui",
+      "title": "Layer L0 network"
+    },
+    {
+      "type": "task.progress",
+      "at": "2026-12-17T09:20:00.000Z",
+      "taskId": "fixture-task-atlas-3",
+      "done": 1,
+      "total": 1
+    },
+    {
+      "type": "task.status",
+      "at": "2026-12-17T09:20:00.000Z",
+      "taskId": "fixture-task-atlas-3",
+      "status": "done"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:21:00.000Z",
+      "taskId": "fixture-task-atlas-4",
+      "agentId": "fixture-agent-atlas-sub-ui",
+      "title": "Layer L2 detail"
+    },
+    {
+      "type": "task.progress",
+      "at": "2026-12-17T09:29:00.000Z",
+      "taskId": "fixture-task-atlas-4",
+      "done": 1,
+      "total": 6
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:22:00.000Z",
+      "agentId": "fixture-agent-atlas-sub-ui-a11y",
+      "projectId": "fixture-proj-atlas",
+      "label": "Sub-sub · keyboard nav",
+      "runtime": "codex",
+      "parentAgentId": "fixture-agent-atlas-sub-ui",
+      "worktree": {
+        "path": "/fixture/worktrees/agent-atlas",
+        "branch": "fixture/agent-atlas"
+      }
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:22:00.000Z",
+      "agentId": "fixture-agent-atlas-sub-ui-a11y",
+      "status": "starting"
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:23:00.000Z",
+      "agentId": "fixture-agent-atlas-sub-orphan",
+      "projectId": "fixture-proj-atlas",
+      "label": "Sub · parent never seen",
+      "runtime": "claude",
+      "parentAgentId": "fixture-agent-atlas-ghost",
+      "terminal": "fixture-term-atlas-orphan"
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:23:00.000Z",
+      "agentId": "fixture-agent-atlas-sub-orphan",
+      "status": "running"
+    },
+    {
+      "type": "agent.heartbeat",
+      "at": "2026-12-17T09:29:00.000Z",
+      "agentId": "fixture-agent-atlas-sub-orphan"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:25:00.000Z",
+      "taskId": "fixture-task-atlas-5",
+      "agentId": "fixture-agent-unseen",
+      "title": "Task from an agent with no start event"
+    },
+    {
+      "type": "agent.heartbeat",
+      "at": "2026-12-17T09:30:00.000Z",
+      "agentId": "fixture-agent-atlas-lead"
+    },
+    {
+      "type": "agent.heartbeat",
+      "at": "2026-12-17T09:30:00.000Z",
+      "agentId": "fixture-agent-atlas-sub-ui"
+    },
+    {
+      "type": "agent.worktree",
+      "at": "2026-12-17T09:13:00.000Z",
+      "agentId": "fixture-agent-atlas-sub-ui",
+      "worktree": {
+        "path": "/fixture/worktrees/agent-atlas",
+        "branch": "fixture/agent-atlas"
+      }
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:24:00.000Z",
+      "taskId": "fixture-task-atlas-6",
+      "agentId": "fixture-agent-atlas-sub-ui",
+      "title": "Command bar targeting"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:24:30.000Z",
+      "taskId": "fixture-task-atlas-7",
+      "agentId": "fixture-agent-atlas-sub-ui",
+      "title": "Reduced-motion pass"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:22:30.000Z",
+      "taskId": "fixture-task-atlas-8",
+      "agentId": "fixture-agent-atlas-sub-ui-a11y",
+      "title": "Keyboard focus ring on orbs"
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:05:00.000Z",
+      "agentId": "fixture-agent-brain-review",
+      "projectId": "fixture-proj-brain",
+      "label": "Reviewer · dispatch.py",
+      "runtime": "codex",
+      "sessionId": "fixture-sess-brain-review",
+      "worktree": {
+        "path": "/fixture/worktrees/brain-mcp-lane",
+        "branch": "fixture/mcp-tool-lane"
+      },
+      "terminal": "fixture-term-brain-review"
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:26:00.000Z",
+      "agentId": "fixture-agent-brain-review",
+      "status": "idle",
+      "note": "Review posted, waiting for the next diff"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:06:00.000Z",
+      "taskId": "fixture-task-brain-5",
+      "agentId": "fixture-agent-brain-review",
+      "title": "Review dispatch timeouts"
+    },
+    {
+      "type": "task.progress",
+      "at": "2026-12-17T09:25:00.000Z",
+      "taskId": "fixture-task-brain-5",
+      "done": 9,
+      "total": 9
+    },
+    {
+      "type": "task.status",
+      "at": "2026-12-17T09:26:00.000Z",
+      "taskId": "fixture-task-brain-5",
+      "status": "done"
+    }
+  ]
+}
