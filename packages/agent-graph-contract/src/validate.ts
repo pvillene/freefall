@@ -39,6 +39,8 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
 const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 const isOptStr = (v: unknown) => v === undefined || isStr(v);
 const isIso = (v: unknown) => isStr(v) && !Number.isNaN(Date.parse(v));
+const isWorktree = (v: unknown) => isObj(v) && isStr(v.path) && isOptStr(v.branch);
+const isOptWorktree = (v: unknown) => v === undefined || isWorktree(v);
 const isCount = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
 
 function checkEvent(e: unknown, i: number, errors: string[]): e is AgentGraphEvent {
@@ -61,6 +63,13 @@ function checkEvent(e: unknown, i: number, errors: string[]): e is AgentGraphEve
       need("label", isStr);
       need("parentAgentId", isOptStr);
       need("runtime", isOptStr);
+      need("sessionId", isOptStr);
+      need("worktree", isOptWorktree);
+      need("terminal", isOptStr);
+      break;
+    case "agent.worktree":
+      need("agentId", isStr);
+      need("worktree", isWorktree);
       break;
     case "agent.heartbeat":
       need("agentId", isStr);

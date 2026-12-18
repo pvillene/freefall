@@ -29,6 +29,9 @@ const UNKNOWN_AGENT: AgentNode = {
   freshness: "unknown",
   lastEventAt: null,
   note: null,
+  sessionId: null,
+  worktree: null,
+  terminal: null,
   inferred: true,
 };
 const DEFAULT_STALE_MS = 5 * 60_000;
@@ -91,6 +94,8 @@ export function deriveSnapshot(log: EventLog, opts: DeriveOptions = {}): AgentGr
         break;
       }
       case "agent.started": {
+        // A restart replaces the agent: session, worktree and terminal are the
+        // new start's (null if it omits them), never carried over from before.
         project(e.projectId);
         const prev = agents.get(e.agentId);
         agents.set(e.agentId, {
@@ -103,9 +108,18 @@ export function deriveSnapshot(log: EventLog, opts: DeriveOptions = {}): AgentGr
           freshness: "unknown",
           lastEventAt: e.at,
           note: null,
+          sessionId: e.sessionId ?? null,
+          worktree: e.worktree ? { path: e.worktree.path, branch: e.worktree.branch ?? null } : null,
+          terminal: e.terminal ?? null,
           inferred: false,
         });
         if (prev && !prev.inferred) issue(e, `agent ${e.agentId} started twice; restarted`);
+        break;
+      }
+      case "agent.worktree": {
+        // Where the agent works is not a sign that it is alive: no touch(),
+        // so attaching a worktree cannot turn a stale agent live.
+        agent(e.agentId, e).worktree = { path: e.worktree.path, branch: e.worktree.branch ?? null };
         break;
       }
       case "agent.heartbeat":

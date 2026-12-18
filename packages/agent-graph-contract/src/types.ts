@@ -47,6 +47,16 @@ export type TaskStatus =
 /** live: recent event; stale: last event older than `staleAfterMs`; unknown: no timestamped event. */
 export type Freshness = "live" | "stale" | "unknown";
 
+/**
+ * The checkout an agent works in. Several agents may share one worktree;
+ * nothing in the contract assumes one agent per worktree.
+ */
+export interface WorktreeRef {
+  /** Absolute path as the source reports it. Compared verbatim, never normalized. */
+  path: string;
+  branch?: string;
+}
+
 interface EventBase {
   /** ISO-8601 timestamp of the observation. */
   at: string;
@@ -64,7 +74,17 @@ export type AgentGraphEvent =
       /** The agent that spawned this one; makes it a sub-agent. */
       parentAgentId?: string;
       runtime?: string;
+      /** The resumable session this agent runs in (e.g. a Claude/Codex session id). */
+      sessionId?: string;
+      worktree?: WorktreeRef;
+      /**
+       * Opaque handle of the terminal the agent runs in, as the source names
+       * it (e.g. an Orca terminal handle). Needed to address an order to it.
+       */
+      terminal?: string;
     })
+  /** Attaches (or moves) an agent to a worktree once the source learns it. */
+  | (EventBase & { type: "agent.worktree"; agentId: string; worktree: WorktreeRef })
   | (EventBase & { type: "agent.heartbeat"; agentId: string })
   | (EventBase & { type: "agent.status"; agentId: string; status: AgentStatus; note?: string })
   | (EventBase & { type: "task.created"; taskId: string; agentId: string; title: string })
@@ -102,6 +122,12 @@ export interface AgentNode {
   freshness: Freshness;
   lastEventAt: string | null;
   note: string | null;
+  /** null = the source never said which session; never guessed. */
+  sessionId: string | null;
+  /** null = unknown worktree. Several agents can point at the same path. */
+  worktree: { path: string; branch: string | null } | null;
+  /** null = no known terminal, so no order can be addressed to it. */
+  terminal: string | null;
   /** Referenced (e.g. by a task) but never started by an event. */
   inferred: boolean;
 }

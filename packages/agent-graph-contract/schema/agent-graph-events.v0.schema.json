@@ -21,6 +21,13 @@
   },
   "$defs": {
     "id": { "type": "string", "minLength": 1 },
+    "worktree": {
+      "type": "object",
+      "description": "The checkout an agent works in. Several agents may share one worktree.",
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": { "path": { "type": "string", "minLength": 1 }, "branch": { "type": "string", "minLength": 1 } }
+    },
     "base": {
       "type": "object",
       "required": ["type", "at"],
@@ -35,7 +42,8 @@
       "allOf": [{ "$ref": "#/$defs/base" }],
       "oneOf": [
         { "properties": { "type": { "const": "project.declared" }, "projectId": { "$ref": "#/$defs/id" }, "name": { "type": "string", "minLength": 1 } }, "required": ["projectId", "name"] },
-        { "properties": { "type": { "const": "agent.started" }, "agentId": { "$ref": "#/$defs/id" }, "projectId": { "$ref": "#/$defs/id" }, "label": { "type": "string", "minLength": 1 }, "parentAgentId": { "$ref": "#/$defs/id" }, "runtime": { "type": "string", "minLength": 1 } }, "required": ["agentId", "projectId", "label"] },
+        { "properties": { "type": { "const": "agent.started" }, "agentId": { "$ref": "#/$defs/id" }, "projectId": { "$ref": "#/$defs/id" }, "label": { "type": "string", "minLength": 1 }, "parentAgentId": { "$ref": "#/$defs/id" }, "runtime": { "type": "string", "minLength": 1 }, "sessionId": { "$ref": "#/$defs/id" }, "worktree": { "$ref": "#/$defs/worktree" }, "terminal": { "type": "string", "minLength": 1 } }, "required": ["agentId", "projectId", "label"] },
+        { "properties": { "type": { "const": "agent.worktree" }, "agentId": { "$ref": "#/$defs/id" }, "worktree": { "$ref": "#/$defs/worktree" } }, "required": ["agentId", "worktree"] },
         { "properties": { "type": { "const": "agent.heartbeat" }, "agentId": { "$ref": "#/$defs/id" } }, "required": ["agentId"] },
         { "properties": { "type": { "const": "agent.status" }, "agentId": { "$ref": "#/$defs/id" }, "status": { "$ref": "#/$defs/agentStatus" }, "note": { "type": "string" } }, "required": ["agentId", "status"] },
         { "properties": { "type": { "const": "task.created" }, "taskId": { "$ref": "#/$defs/id" }, "agentId": { "$ref": "#/$defs/id" }, "title": { "type": "string", "minLength": 1 } }, "required": ["taskId", "agentId", "title"] },

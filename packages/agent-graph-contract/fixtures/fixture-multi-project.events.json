@@ -30,7 +30,13 @@
       "agentId": "fixture-agent-brain-lead",
       "projectId": "fixture-proj-brain",
       "label": "Lead · MCP tool lane",
-      "runtime": "claude"
+      "runtime": "claude",
+      "sessionId": "fixture-sess-brain-lead",
+      "worktree": {
+        "path": "/fixture/worktrees/brain-mcp-lane",
+        "branch": "fixture/mcp-tool-lane"
+      },
+      "terminal": "fixture-term-brain-lead"
     },
     {
       "type": "agent.status",
@@ -139,7 +145,13 @@
       "agentId": "fixture-agent-macos-settings",
       "projectId": "fixture-proj-macos",
       "label": "Settings › Tools pane",
-      "runtime": "claude"
+      "runtime": "claude",
+      "sessionId": "fixture-sess-macos-settings",
+      "worktree": {
+        "path": "/fixture/worktrees/macos-settings",
+        "branch": "fixture/settings-tools"
+      },
+      "terminal": "fixture-term-macos-settings"
     },
     {
       "type": "agent.status",
@@ -175,7 +187,8 @@
       "agentId": "fixture-agent-macos-build",
       "projectId": "fixture-proj-macos",
       "label": "Release build",
-      "runtime": "codex"
+      "runtime": "codex",
+      "sessionId": "fixture-sess-macos-build"
     },
     {
       "type": "agent.status",
@@ -225,7 +238,13 @@
       "agentId": "fixture-agent-macos-a11y",
       "projectId": "fixture-proj-macos",
       "label": "Accessibility audit",
-      "runtime": "claude"
+      "runtime": "claude",
+      "sessionId": "fixture-sess-macos-a11y",
+      "worktree": {
+        "path": "/fixture/worktrees/macos-settings",
+        "branch": "fixture/settings-tools"
+      },
+      "terminal": "fixture-term-macos-a11y"
     },
     {
       "type": "agent.status",
@@ -246,7 +265,13 @@
       "agentId": "fixture-agent-atlas-lead",
       "projectId": "fixture-proj-atlas",
       "label": "Lead · Turborepo setup",
-      "runtime": "claude"
+      "runtime": "claude",
+      "sessionId": "fixture-sess-atlas-lead",
+      "worktree": {
+        "path": "/fixture/worktrees/agent-atlas",
+        "branch": "fixture/agent-atlas"
+      },
+      "terminal": "fixture-term-atlas-lead"
     },
     {
       "type": "agent.status",
@@ -295,7 +320,9 @@
       "projectId": "fixture-proj-atlas",
       "label": "Sub · semantic zoom UI",
       "runtime": "claude",
-      "parentAgentId": "fixture-agent-atlas-lead"
+      "parentAgentId": "fixture-agent-atlas-lead",
+      "sessionId": "fixture-sess-atlas-sub-ui",
+      "terminal": "fixture-term-atlas-sub-ui"
     },
     {
       "type": "agent.status",
@@ -344,7 +371,11 @@
       "projectId": "fixture-proj-atlas",
       "label": "Sub-sub · keyboard nav",
       "runtime": "codex",
-      "parentAgentId": "fixture-agent-atlas-sub-ui"
+      "parentAgentId": "fixture-agent-atlas-sub-ui",
+      "worktree": {
+        "path": "/fixture/worktrees/agent-atlas",
+        "branch": "fixture/agent-atlas"
+      }
     },
     {
       "type": "agent.status",
@@ -359,7 +390,8 @@
       "projectId": "fixture-proj-atlas",
       "label": "Sub · parent never seen",
       "runtime": "claude",
-      "parentAgentId": "fixture-agent-atlas-ghost"
+      "parentAgentId": "fixture-agent-atlas-ghost",
+      "terminal": "fixture-term-atlas-orphan"
     },
     {
       "type": "agent.status",
@@ -388,6 +420,77 @@
       "type": "agent.heartbeat",
       "at": "2026-12-17T09:30:00.000Z",
       "agentId": "fixture-agent-atlas-sub-ui"
+    },
+    {
+      "type": "agent.worktree",
+      "at": "2026-12-17T09:13:00.000Z",
+      "agentId": "fixture-agent-atlas-sub-ui",
+      "worktree": {
+        "path": "/fixture/worktrees/agent-atlas",
+        "branch": "fixture/agent-atlas"
+      }
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:24:00.000Z",
+      "taskId": "fixture-task-atlas-6",
+      "agentId": "fixture-agent-atlas-sub-ui",
+      "title": "Command bar targeting"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:24:30.000Z",
+      "taskId": "fixture-task-atlas-7",
+      "agentId": "fixture-agent-atlas-sub-ui",
+      "title": "Reduced-motion pass"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:22:30.000Z",
+      "taskId": "fixture-task-atlas-8",
+      "agentId": "fixture-agent-atlas-sub-ui-a11y",
+      "title": "Keyboard focus ring on orbs"
+    },
+    {
+      "type": "agent.started",
+      "at": "2026-12-17T09:05:00.000Z",
+      "agentId": "fixture-agent-brain-review",
+      "projectId": "fixture-proj-brain",
+      "label": "Reviewer · dispatch.py",
+      "runtime": "codex",
+      "sessionId": "fixture-sess-brain-review",
+      "worktree": {
+        "path": "/fixture/worktrees/brain-mcp-lane",
+        "branch": "fixture/mcp-tool-lane"
+      },
+      "terminal": "fixture-term-brain-review"
+    },
+    {
+      "type": "agent.status",
+      "at": "2026-12-17T09:26:00.000Z",
+      "agentId": "fixture-agent-brain-review",
+      "status": "idle",
+      "note": "Review posted, waiting for the next diff"
+    },
+    {
+      "type": "task.created",
+      "at": "2026-12-17T09:06:00.000Z",
+      "taskId": "fixture-task-brain-5",
+      "agentId": "fixture-agent-brain-review",
+      "title": "Review dispatch timeouts"
+    },
+    {
+      "type": "task.progress",
+      "at": "2026-12-17T09:25:00.000Z",
+      "taskId": "fixture-task-brain-5",
+      "done": 9,
+      "total": 9
+    },
+    {
+      "type": "task.status",
+      "at": "2026-12-17T09:26:00.000Z",
+      "taskId": "fixture-task-brain-5",
+      "status": "done"
     }
   ]
 }
