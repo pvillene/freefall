@@ -25,32 +25,6 @@ public final class BuddyModel: ObservableObject {
         public var alpha: Double
     }
 
-    public struct Bubble: Equatable {
-        public enum Style: Equatable { case transcript, say }
-        public var text: String
-        public var style: Style
-        public var start: Double
-        /// Characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
-        public func visible(at time: Double) -> Int {
-            guard style == .say else { return text.count }
-            let per = min(0.022, 0.9 / Double(max(1, text.count)))
-            return min(text.count, max(0, Int((time - start) / per)))
-        }
-        public func expired(at time: Double) -> Bool {
-            guard style == .say else { return false }
-            let typed = min(0.9, 0.022 * Double(text.count))
-            let words = Double(text.split(separator: " ").count)
-            return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
-        }
-        public func opacity(at time: Double) -> Double {
-            guard style == .say else { return 1 }
-            let typed = min(0.9, 0.022 * Double(text.count))
-            let words = Double(text.split(separator: " ").count)
-            let fadeStart = start + typed + 3 + 0.04 * words
-            return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
-        }
-    }
-
     public struct Confirm: Equatable {
         public var id: String
         public var summary: String
@@ -96,6 +70,29 @@ public final class BuddyModel: ObservableObject {
     @Published public var labelText: String = ""
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
+    /// Size, font and pace of speech bubbles (Settings > General).
+    @Published public var bubbleSettings = BubbleSettings() {
+        didSet { bubble?.restyle(bubbleSettings) }
+    }
+    /// The Live answer whose bubble went (faded, or replaced) while its turn
+    /// was still open: all its text, how much of it the reader saw, and when.
+    /// Its next words continue from there instead of typing it all again.
+    /// Cleared when the turn ends (`endLiveTurn`).
+    var lastSay: (text: String, shown: Int, gone: Double)?
+    /// The rest of an answer that a notice covered while its turn ended:
+    /// shown, not as Live, once the notice has gone.
+    var deferredAnswer: (text: String, shown: Int)?
+    /// The user's latest Live words heard while an answer was being given.
+    /// Not shown then (it is usually the agent's own voice); shown if the
+    /// user turns out to have cut the answer off (`endLiveTurn(interrupted:)`),
+    /// since a short barge-in ("stop") may send no words after that.
+    var droppedTranscript: String?
+    /// How long a gone bubble still counts as the same turn, should the end
+    /// of the turn never arrive (seconds; long enough for a slow tool call).
+    static let continuationWindow = 60.0
+    /// The user's latest Live words, held while an answer still has text to
+    /// show; they come up as soon as it has shown it all.
+    var pendingTranscript: String?
     @Published public var confirm: Confirm?
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
@@ -159,8 +156,131 @@ public final class BuddyModel: ObservableObject {
     /// A few plain words on the pill: 40 characters at most, never cut mid-word.
     public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
 
-    public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
-    public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
+    /// Speak `text` in a new bubble.
+    ///
+    /// `live`: the text is the whole Live turn so far, sent again as it
+    /// grows. Text that continues the bubble on screen extends it (no
+    /// retyping from the start); text that continues one that went (faded,
+    /// or replaced by a notice) shows only what the reader has not seen.
+    public func say(_ text: String, live: Bool = false) { show(text, style: .say, live: live) }
+
+    /// The user's words. Live: not over an answer the agent is still giving
+    /// (or still has pages of), unless the user cut it off: what arrives
+    /// then is the agent's own voice picked up by the microphone.
+    public func transcript(_ text: String, live: Bool = false) { show(text, style: .transcript, live: live) }
+
+    /// The Live turn ended (its final text came, the user interrupted it, or
+    /// Live stopped): the next Live text is a new answer, never its sequel.
+    /// Interrupted: the user cut the answer off (even one whose turn had
+    /// already ended but still has pages up): their words may now replace it.
+    ///
+    /// There is no reliable sign of echo once the turn has ended (the voice
+    /// may still be playing, and the client cannot tell its own voice from
+    /// the user's), so words heard after this are kept as the user's.
+    public func endLiveTurn(interrupted: Bool = false) {
+        // The user's words from before this: kept for an interruption, where
+        // they are what cut the answer off.
+        let dropped = droppedTranscript ?? pendingTranscript
+        droppedTranscript = nil
+        // An answer a notice covered: its unseen rest still comes after the notice.
+        if !interrupted, bubble?.notice == true, let l = lastSay, l.text.count > l.shown {
+            deferredAnswer = (l.text, l.shown)
+        } else if interrupted {
+            deferredAnswer = nil
+        }
+        lastSay = nil
+        pendingTranscript = nil
+        guard var b = bubble, b.style == .say, b.live || interrupted else { return }
+        b.live = false
+        if interrupted {
+            b.cutOff = true
+            bubble = b
+            // The words that cut it off, if they all came before this.
+            if let words = dropped { show(words, style: .transcript, live: true) }
+            return
+        }
+        bubble = b
+    }
+
+    func show(_ text: String, style: Bubble.Style, live: Bool) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if live, style == .transcript, let b = bubble, holdsTranscript(b) {
+            // While the answer is still being given, what the microphone hears
+            // is the agent's own voice: dropped. After it, the user's next
+            // words wait until the answer has been shown and read.
+            if b.live { droppedTranscript = t } else { pendingTranscript = t }
+            return
+        }
+        pendingTranscript = nil  // something newer to show than those words
+        if style == .transcript { droppedTranscript = nil }
+        // The user's words grow or change: same bubble, no fade in again.
+        if var b = bubble, style == .transcript, b.style == .transcript {
+            b.retext(t)
+            bubble = b
+            return
+        }
+        if var b = bubble, live, b.style == style, b.live, let merged = Bubble.continuation(of: b.full, with: t) {
+            b.extend(to: merged)
+            bubble = b
+            return
+        }
+        // A notice is up: the Live answer goes on behind it, and comes back
+        // (from where the reader stopped) once the notice has gone.
+        if live, style == .say, let b = bubble, b.notice {
+            if let last = lastSay, let merged = Bubble.continuation(of: last.text, with: t) {
+                lastSay = (merged, last.shown, clock())
+            } else {
+                lastSay = (t, 0, clock())  // a new answer, nothing of it seen yet
+                deferredAnswer = nil
+            }
+            return
+        }
+        // A Live answer replaced mid-turn: remember what the reader saw of it.
+        if let b = bubble, b.style == .say, b.live {
+            lastSay = (b.full, b.shownCount, clock())
+        }
+        guard live else {
+            var n = makeBubble(t, style: style)
+            n.notice = style == .say
+            bubble = n
+            return
+        }
+        if style == .say, let last = lastSay, clock() - last.gone < Self.continuationWindow,
+           let merged = Bubble.continuation(of: last.text, with: t) {
+            if merged.count <= last.shown { return }  // nothing the reader has not seen
+            bubble = makeBubble(merged, style: style, skip: last.shown, live: true)
+            lastSay = nil
+            return
+        }
+        bubble = makeBubble(t, style: style, live: live && style == .say)
+    }
+
+    /// The notice went: bring back the answer it covered, from where the
+    /// reader stopped (still Live if its turn is still open).
+    func resumeAfterNotice(now t: Double) {
+        if let d = deferredAnswer {
+            deferredAnswer = nil
+            bubble = makeBubble(d.text, style: .say, skip: d.shown)
+        } else if let l = lastSay, l.text.count > l.shown, t - l.gone < Self.continuationWindow {
+            lastSay = nil
+            bubble = makeBubble(l.text, style: .say, skip: l.shown, live: true)
+        }
+    }
+
+    /// Whether the user's Live words wait behind this bubble: an answer the
+    /// user did not cut off, still being given, or not yet shown and read
+    /// (until its last page starts to fade).
+    func holdsTranscript(_ b: Bubble) -> Bool {
+        b.style == .say && !b.cutOff && (b.live || b.hasMore || b.fading == nil)
+    }
+
+    func makeBubble(_ text: String, style: Bubble.Style, skip: Int = 0, live: Bool = false) -> Bubble {
+        var b = Bubble(text: text, style: style, settings: bubbleSettings, skip: skip)
+        b.instant = Theme.Motion.reduce
+        b.live = live
+        return b
+    }
 
     /// Who answered the confirmation pill; logged with every approval.
     public enum ConfirmSource: String, Sendable {
@@ -396,7 +516,20 @@ public final class BuddyModel: ObservableObject {
             p.shake = 0
         }
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
-        if let b = bubble, b.expired(at: t) { bubble = nil }
+        if var b = bubble {
+            b.step(dt)
+            if b.expired {
+                if b.live { lastSay = (b.full, b.shownCount, t) }
+                bubble = nil
+                if b.notice { resumeAfterNotice(now: t) }
+            } else if b != bubble {
+                bubble = b
+            }
+        }
+        if let words = pendingTranscript, bubble.map({ !holdsTranscript($0) }) ?? true {
+            pendingTranscript = nil
+            bubble = makeBubble(words, style: .transcript)
+        }
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }

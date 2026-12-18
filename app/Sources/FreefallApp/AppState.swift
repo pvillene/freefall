@@ -198,6 +198,23 @@ final class AppState: ObservableObject {
     @Published var cursorSpeed: Theme.Buddy.Speed {
         didSet { defaults.set(cursorSpeed.rawValue, forKey: "cursorSpeed"); Theme.Buddy.speed = cursorSpeed }
     }
+    /// Speech bubbles (Settings > General): text size, font family, pace.
+    @Published var bubbleSize: Double {
+        didSet { defaults.set(bubbleSize, forKey: "bubbleSize"); applyBubbleSettings() }
+    }
+    @Published var bubbleFont: String {
+        didSet { defaults.set(bubbleFont, forKey: "bubbleFont"); applyBubbleSettings() }
+    }
+    @Published var bubblePace: BubbleSettings.Pace {
+        didSet { defaults.set(bubblePace.rawValue, forKey: "bubblePace"); applyBubbleSettings() }
+    }
+    var bubbleSettings: BubbleSettings { BubbleSettings(size: bubbleSize, family: bubbleFont, pace: bubblePace) }
+    func applyBubbleSettings() { overlay.model.bubbleSettings = bubbleSettings }
+    /// Shows a sample bubble with the current settings.
+    func previewBubble() {
+        overlay.model.say("This is how Freefall talks to you. Long answers come as several bubbles, one after the other, "
+            + "each one typed at your pace and kept up long enough to read. Change the size, the font or the pace, then try again.")
+    }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
@@ -428,6 +445,10 @@ final class AppState: ObservableObject {
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
         cursorSpeed = Theme.Buddy.Speed(rawValue: d.string(forKey: "cursorSpeed") ?? "") ?? .normal
+        let defaultBubble = BubbleSettings()
+        bubbleSize = BubbleSettings(size: d.object(forKey: "bubbleSize") as? Double ?? defaultBubble.size).size
+        bubbleFont = BubbleSettings(family: d.string(forKey: "bubbleFont") ?? defaultBubble.family).family
+        bubblePace = BubbleSettings.Pace(rawValue: d.string(forKey: "bubblePace") ?? "") ?? defaultBubble.pace
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
@@ -457,6 +478,7 @@ final class AppState: ObservableObject {
         }
         if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
+        applyBubbleSettings()
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
     }
