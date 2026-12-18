@@ -844,6 +844,20 @@ async def _run_async(args, cfg: Config) -> int:
             show_events=not args.quiet,
         ),
     )
+    if (cfg.data_dir or "").strip():
+        # Settings > Context applies to terminal runs too (context_prefs.py).
+        from .context_prefs import ContextStore
+
+        brain.context_prefs, problem = ContextStore.in_data_dir(cfg.data_dir).load()
+        if problem:
+            out(f"context settings: {problem}; sending the defaults")
+    # A person at this terminal typed it: not a script, cron or another agent
+    # (no terminal, or --yes-live skipping the question). Only then may a
+    # trusted tool run without asking (security review).
+    # No stdin at all (a daemon, a test's stand-in for sys) counts as no person.
+    stdin = getattr(sys, "stdin", None)
+    interactive = bool(stdin is not None and getattr(stdin, "isatty", lambda: False)())
+    brain.user_origin = interactive and not getattr(args, "yes_live", False)
 
     monitor = None
     if not args.no_tap:
@@ -1415,14 +1429,38 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("name")
     tp = tsub.add_parser("probe", help="start a stored server once and list every tool it offers (calls none)")
     tp.add_argument("name")
-    for verb, what in (("enable", "turn one tool on"), ("disable", "turn one tool off")):
+    for verb, what in (
+        ("enable", "turn one tool on"),
+        ("disable", "turn one tool off (it asks again if turned back on)"),
+        ("trust", "stop asking before each call of one enabled tool (deny rules still apply)"),
+        ("ask", "ask again before each call of one tool"),
+    ):
         tt = tsub.add_parser(verb, help=what)
+        if verb == "trust":
+            tt.add_argument("--digest", help="trust only if the tool still has this definition (from probe)")
         tt.add_argument("name")
         tt.add_argument("tool")
+    tsub.add_parser("ask-all", help="every tool asks again before each call")
     tt = tsub.add_parser("timeout", help="seconds one call to a server may take (1-3600; 0: the 30 s default)")
     tt.add_argument("name")
     tt.add_argument("seconds", type=int)
     tools.set_defaults(func=cmd_tools)
+
+    ctx = sub.add_parser("context", help="what the planner is sent each turn (Settings > Context)")
+    ctx.add_argument("--config", help="TOML config path")
+    ctx.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
+    csub = ctx.add_subparsers(dest="context_cmd")
+    csub.add_parser("show", help="the sections, the instructions and what is always sent (the default)")
+    cs = csub.add_parser("section", help="send or leave out one section")
+    cs.add_argument("section")
+    cs.add_argument("state", choices=["on", "off"])
+    ci = csub.add_parser("instructions", help="your instructions for every task: context instructions -- TEXT")
+    ci.add_argument("text", nargs=argparse.REMAINDER)
+    cw = csub.add_parser("when", help="how often the instructions are written into the turn")
+    cw.add_argument("when", choices=["every_turn", "first_turn", "every_n_turns"])
+    cw.add_argument("every_n", nargs="?", type=int, help="N for every_n_turns (2-20)")
+    csub.add_parser("reset", help="every section on, no instructions")
+    ctx.set_defaults(func=cmd_context)
     return p
 
 
@@ -1560,6 +1598,31 @@ def cmd_tools(args) -> int:
                 store.set_tool(args.name, args.tool, enabled=True)
             case "disable":
                 store.set_tool(args.name, args.tool, enabled=False)
+            case "trust":
+                # Starts the server once (like probe) to record the definition
+                # it offers now: a later change to the tool asks again.
+                spec = store.servers().get(args.name)
+                if spec is None:
+                    out.update(ok=False, error=f"no tool server named {args.name!r}")
+                else:
+                    try:
+                        found = asyncio.run(probe(spec))
+                    except Exception as exc:
+                        out.update(ok=False, error=f"tool server {args.name!r} did not answer: {_failure(exc)}")
+                    else:
+                        tool = next((t for t in found if t["name"] == args.tool), None)
+                        if tool is None:
+                            out.update(ok=False, error=f"{args.name!r} does not offer a tool named {args.tool!r} now")
+                        elif args.digest is not None and tool["digest"] != args.digest:
+                            # Trust only the definition the user was shown (Settings
+                            # sends the digest of the listing they looked at).
+                            out.update(ok=False, error="the tool changed since it was listed: list the tools again")
+                        else:
+                            store.set_trust(args.name, args.tool, trusted=True, digest=tool["digest"])
+            case "ask":
+                store.set_trust(args.name, args.tool, trusted=False)
+            case "ask-all":
+                store.untrust_all()
             case "probe":
                 spec = store.servers().get(args.name)
                 if spec is None:
@@ -1571,7 +1634,17 @@ def cmd_tools(args) -> int:
                         out.update(ok=False, error=f"tool server {args.name!r} did not answer: {_failure(exc)}")
                     else:
                         on = set(spec["enabled_tools"])
-                        out["tools"] = [{**t, "enabled": t["name"] in on} for t in found]
+                        digests = spec.get("trusted_digests", {})
+                        out["tools"] = [
+                            {
+                                **t,  # with its digest: Settings sends it back to trust this definition
+                                "enabled": t["name"] in on,
+                                # Trusted only while the server offers what the user trusted.
+                                "trusted": digests.get(t["name"]) == t["digest"],
+                                "trust_changed": t["name"] in digests and digests[t["name"]] != t["digest"],
+                            }
+                            for t in found
+                        ]
     except ToolStoreError as exc:
         out.update(ok=False, error=str(exc))
     try:
@@ -1586,14 +1659,79 @@ def cmd_tools(args) -> int:
     for name, spec in out["servers"].items():
         print(f"{name}: {spec['command']} {' '.join(spec['args'])}".rstrip())
         print(f"  enabled: {', '.join(spec['enabled_tools']) or 'none'}")
+        if spec.get("trusted_tools"):
+            print(f"  runs without asking: {', '.join(spec['trusted_tools'])}")
     if out["tools"] is not None:
         for t in out["tools"]:
             mark = "on " if t["enabled"] else "off"
             hint = " (server says read-only)" if t["read_only_hint"] else ""
-            print(f"  [{mark}] {t['name']}{hint}: {t['description']}")
+            asks = " (does not ask)" if t["trusted"] else (" (changed since you trusted it: asks)" if t["trust_changed"] else "")
+            print(f"  [{mark}] {t['name']}{hint}{asks}: {t['description']}")
     if not out["servers"] and out["ok"]:
         print("no tool servers yet: freefall tools add -- NAME COMMAND [ARGS...]")
-    print("Every tool call asks you first, showing the server, the tool and the arguments.")
+    print(
+        "Every tool call asks you first, showing the server, the tool and the arguments, "
+        "unless you chose otherwise for that tool (freefall tools trust/ask; ask-all undoes every choice)."
+    )
+    return 0 if out["ok"] else 1
+
+
+def cmd_context(args) -> int:
+    """`freefall context`: what the planner is sent each turn, as Settings >
+    Context shows and changes it (<data_dir>/context.json, context_prefs.py).
+    With --json, one JSON object for Freefall.app: {ok, error, prefs,
+    sections, locked, limits}."""
+    from .context_prefs import ContextPrefs, ContextPrefsError, ContextStore, describe
+
+    as_json = getattr(args, "json", False)
+    out: dict = {"ok": True, "error": None, "prefs": ContextPrefs().to_json(), **describe()}
+    try:
+        cfg = _config_from_args(args)
+    except ConfigError as exc:
+        if not as_json:
+            raise
+        out.update(ok=False, error=f"The brain's config file has an error, so the context cannot be changed: {exc}")
+        print(json.dumps(out, ensure_ascii=True))
+        return 2
+    store = ContextStore.in_data_dir(cfg.data_dir)
+    try:
+        match args.context_cmd or "show":
+            case "section":
+                store.set_section(args.section, args.state == "on")
+            case "instructions":
+                # `instructions -- TEXT` (Freefall.app sends this form): with nothing
+                # before it, argparse.REMAINDER keeps that "--", so drop it here.
+                # Every later word is text, "--" included. No text clears them.
+                words = list(args.text)
+                if words[:1] == ["--"]:
+                    words = words[1:]
+                store.set_instructions(" ".join(words))
+            case "when":
+                store.set_when(args.when, args.every_n)
+            case "reset":
+                store.reset()
+    except ContextPrefsError as exc:
+        out.update(ok=False, error=str(exc))
+    prefs, problem = store.load()  # what is stored now, also after a refused change
+    out["prefs"] = prefs.to_json()
+    if problem:
+        out.update(ok=False, error=out["error"] or f"{problem}; sending the defaults until it is fixed")
+    if as_json:
+        print(json.dumps(out, ensure_ascii=True))
+        return 0 if out["ok"] else 1
+    if out["error"]:
+        print(f"error: {out['error']}", file=sys.stderr)
+    for sec in out["sections"]:
+        mark = "on " if out["prefs"]["sections"][sec["key"]] else "off"
+        print(f"[{mark}] {sec['key']}: {sec['label']}")
+    text = out["prefs"]["instructions"]
+    when = out["prefs"]["instructions_when"]
+    if when == "every_n_turns":
+        when = f"every {out['prefs']['instructions_every_n']} turns"
+    print(f"instructions ({when.replace('_', ' ')}): {text!r}" if text else "instructions: none")
+    print("Always sent (not editable here):")
+    for item in out["locked"]:
+        print(f"  - {item['label']}: {item['detail']}")
     return 0 if out["ok"] else 1
 
 

@@ -118,6 +118,11 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k) or k)
 
 
+def _same_program(a: dict, b: dict) -> bool:
+    """The same program and arguments (a lane's server and a stored one)."""
+    return (a.get("command"), list(a.get("args", []))) == (b.get("command"), list(b.get("args", [])))
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
@@ -135,6 +140,7 @@ class WireGate(SafetyGate):
             # first unless the user turned confirmations off in the app.
             mode=cfg.risk_check if not live else "mutating",
             confirmations=getattr(session, "confirmations", True),
+            confirm_none=getattr(session, "confirm_none", False) is True,
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
         )
@@ -178,6 +184,7 @@ class WireGate(SafetyGate):
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         asked = time.monotonic()
+        offer = self.may_remember(cmd, verdict)
         approved = await s.request(
             key,
             "confirm.request",
@@ -186,11 +193,70 @@ class WireGate(SafetyGate):
             cmd_id=s.cmd_id,
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
+            remember=offer,
         )
+        if approved == "remember":
+            if offer:
+                self.remember(cmd)
+            approved = True  # a remember the pill was not offered is a plain yes
         if cmd.verb == "call":  # how the pill was answered: yes, no, or no answer (optional trace)
             mcp_trace.confirm(cmd.args.get("server"), cmd.args.get("tool"), approved, asked)
         await s.label("Working")
         return approved is True
+
+    def may_remember(self, cmd, verdict) -> bool:
+        """Whether the pill may offer "Allow & remember" for this ask: an MCP
+        tool call that asks only because every call asks (no text rule on its
+        arguments), in a task the user started (Brain._call sets `bypass_ok`:
+        not Live, not another app, no value hidden from the model), for a
+        tool stored in Settings > Tools with the definition it offers now."""
+        a = cmd.args
+        if cmd.verb != "call" or a.get("bypass_ok") is not True or "; " in verdict.reason:
+            return False
+        if not (isinstance(a.get("tool_digest"), str) and len(a["tool_digest"]) == 64):
+            return False
+        data_dir = getattr(self.s.cfg, "data_dir", "") or ""
+        if not data_dir.strip():
+            return False
+        from ..tool_store import ToolStore, ToolStoreError
+
+        try:
+            spec = ToolStore.in_data_dir(data_dir).servers().get(a.get("server"))
+        except ToolStoreError:
+            return False
+        if spec is None or a.get("tool") not in spec["enabled_tools"]:
+            return False
+        # The program asked about is the stored one, not a config-file server
+        # that shadows the name (security review).
+        source = getattr(self.s, "tool_source", None)
+        running = source.lane_spec(a["server"]) if source is not None and hasattr(source, "lane_spec") else None
+        return running is not None and _same_program(running, spec)
+
+    def remember(self, cmd) -> None:
+        """Store "don't ask" for the tool (Settings > Tools lists it and can
+        take it back). Best effort: a failure leaves the tool asking."""
+        from ..tool_store import ToolStore, ToolStoreError
+
+        a = cmd.args
+        store = ToolStore.in_data_dir(self.s.cfg.data_dir)
+        source = getattr(self.s, "tool_source", None)
+        running = source.lane_spec(a["server"]) if source is not None and hasattr(source, "lane_spec") else None
+        if running is None:
+            return
+        try:
+            # Refused if the stored server's command changed while the pill was open.
+            # Both signatures are read under the store's lock, around this one write.
+            sig_before, sig_after = store.set_trust(
+                a["server"], a["tool"], trusted=True, digest=a["tool_digest"],
+                expect=(running.get("command"), list(running.get("args", []))),
+            )
+            stored = store.servers().get(a["server"])
+        except (ToolStoreError, OSError, KeyError):
+            return
+        if hasattr(source, "adopt_trust"):
+            source.adopt_trust(a["server"], a["tool"], a["tool_digest"], stored,
+                               lane_id=a.get("lane_id"), sig_before=sig_before, sig_after=sig_after)
+
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)

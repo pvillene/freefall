@@ -60,6 +60,9 @@ pub struct SessionCreate {
     pub capture: Option<Capture>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmations: Option<bool>,
+    /// "Never ask" (owner only); exceptions in the schema description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_none: Option<bool>,
     /// Absent: the brain assumes its own OS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<Platform>,
@@ -135,6 +138,9 @@ pub struct TaskAction {
 pub struct ConfirmReply {
     pub confirm_id: String,
     pub approved: bool,
+    /// With approved: also stop asking for this MCP tool (when offered).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]

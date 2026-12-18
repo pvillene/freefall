@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..context_prefs import instructions_hint
+
 import re
 
 from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
@@ -340,10 +342,14 @@ def build_context(
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
     tool_output: list[str] | None = None,
+    instructions: str = "",
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
+    if instructions:
+        # The user's standing preferences (Settings > Context), fenced like the memory.
+        lines.append(instructions_hint(instructions))
     if transcript:
         lines.append("User said (latest last): " + " | ".join(transcript[-5:]))
     if tasks_summary and tasks_summary != "none":

@@ -16,8 +16,11 @@ public struct SessionConfig {
     public var targetApp: String?
     /// `screen` (default): stream the whole display. `app`: Private mode.
     public var captureMode: CaptureMode = .defaultMode
-    /// Ask before sending, deleting, paying or entering credentials. Off: never ask.
+    /// Ask before sending, deleting, paying or entering credentials. Off:
+    /// those clicks and keys run without asking (see SessionCreate.confirmations).
     public var confirmations = true
+    /// "Never ask" (SessionCreate.confirm_none): off by default.
+    public var confirmNone = false
     /// How long the confirmation pill waits before answering no. The brain's
     /// countdown is a backstop (it keeps the request open longer); Settings
     /// picks this shorter one. 10 matches the old hard cap.
@@ -102,6 +105,8 @@ public struct SessionEvents {
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
+    /// The planner's exact context on one turn (Settings > Context).
+    public var contextSent: (ContextSent) -> Void = { _ in }
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
     public init() {}
@@ -255,6 +260,8 @@ public final class ClientSession {
 
     /// Sent only with an overlay: a person answers this client's confirmations.
     public static let humanConfirmCapability = "human-confirm"
+    /// Sent only with an overlay (the app): show the planner's context.
+    public static let contextViewCapability = "context.view"
 
     /// A confirmation with no overlay to show it on: the --confirm policy
     /// answers, except an MCP tool call, which is always refused here (no
@@ -272,6 +279,9 @@ public final class ClientSession {
             // Without it no tool call is ever offered to this client (session.py).
             c.append(Self.humanConfirmCapability)
             c.append("draw")
+            // The app shows each turn's context in Settings > Context. The
+            // brain sends it only to the client that proved the owner token.
+            c.append(Self.contextViewCapability)
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
         }
         return c
@@ -316,8 +326,8 @@ public final class ClientSession {
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
-        overlay?.model.onConfirm = { [weak self] id, ok in
-            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
+        overlay?.model.onConfirmReply = { [weak self] id, ok, remember in
+            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok, remember: remember))
         }
         overlay?.drawing.store.onEvent = { [weak self] e in
             guard let self, !self.stopped else { return }
@@ -348,7 +358,8 @@ public final class ClientSession {
     func opened() {
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
-                                   capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
+                                   capture: config.captureMode, confirmations: config.confirmations,
+                                   confirmNone: config.confirmNone, capabilities: capabilities)
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -878,6 +889,8 @@ public final class ClientSession {
             }
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
+        case EventType.contextSent:
+            if let c = try? env.payload(ContextSent.self) { events.contextSent(c) }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
@@ -941,7 +954,8 @@ public final class ClientSession {
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
-                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
+                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
+                                   remember: r.remember == true)
         } else {
             let ok = Self.answerWithoutUI(summary: r.summary, policy: config.autoConfirm)
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")

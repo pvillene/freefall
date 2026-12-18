@@ -5,7 +5,7 @@ import SwiftUI
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", voice = "Voice", models = "Models", safety = "Safety", tools = "Tools", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
+        case general = "General", voice = "Voice", models = "Models", safety = "Safety", tools = "Tools", context = "Context", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
@@ -14,6 +14,7 @@ struct SettingsView: View {
             case .models: return ("cpu", P.sky)
             case .safety: return ("shield.fill", P.hold)
             case .tools: return ("wrench.and.screwdriver.fill", P.sky)
+            case .context: return ("text.bubble.fill", P.sky)
             case .shortcuts: return ("command", .gray)
             case .privacy: return ("lock.fill", P.landed)
             case .about: return ("info", .gray)
@@ -29,6 +30,8 @@ struct SettingsView: View {
     @ViewState var noteText = ""
     /// The app whose notes Remove is about to delete (asks first).
     @ViewState var removeNotesApp: String?
+    /// Asks before "Never ask" is turned on.
+    @ViewState var confirmNeverAsk = false
 
     var body: some View {
         NavigationSplitView {
@@ -50,6 +53,7 @@ struct SettingsView: View {
                 case .models: models
                 case .safety: safety
                 case .tools: ToolsSettingsView()
+                case .context: ContextSettingsView(state: state)
                 case .privacy: privacy
                 case .shortcuts: shortcuts
                 case .voice: voice
@@ -123,13 +127,34 @@ struct SettingsView: View {
     }
 
     var safetySection: some View {
-        Section(header: FormHeader("Safety")) {
+        Section(header: FormHeader("Freefall's confirmations")) {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Everything else runs without asking. Off: Freefall never asks.").font(T.callout).foregroundStyle(P.ink2)
+                    Text(Self.confirmRiskyNote(state.confirmRisky)).font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            LabeledContent("Tool calls (MCP)") {
+                Text(state.neverAsk ? "Not asked in tasks you start yourself, unless a call carries hidden values (Never ask is on)"
+                     : "Ask each time; tools you chose \"Always allow\" for skip it only in tasks you start yourself (Tools lists them)").foregroundStyle(P.ink2)
+            }
+            Toggle(isOn: Binding(get: { state.neverAsk }, set: { on in
+                if on { confirmNeverAsk = true } else { state.neverAsk = false }
+            })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Never ask (all of Freefall's confirmations)")
+                    Text(state.neverAsk ? Self.neverAskExceptions : "Off (recommended). Turn on only if you watch what Freefall does.")
+                        .font(T.callout).foregroundStyle(state.neverAsk ? P.hold : P.ink2)
+                }
+            }
+            .confirmationDialog("Turn on Never ask?", isPresented: $confirmNeverAsk, titleVisibility: .visible) {
+                Button("Never ask", role: .destructive) { state.neverAsk = true }
+                Button("Keep asking", role: .cancel) {}
+            } message: {
+                Text("Freefall will send, delete, pay, type passwords, quit apps and call tools without asking you first. " + Self.neverAskExceptions)
+            }
+            Text("These are Freefall's own questions, and you can change them here at any time. Dangerous commands are always refused. macOS permissions (Screen Recording, Accessibility, Microphone) are separate: see Privacy.")
+                .font(T.callout).foregroundStyle(P.ink3)
             Stepper(value: $state.countdown, in: 1...10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
@@ -273,7 +298,9 @@ struct SettingsView: View {
             }
             memorySection
             appNotesSection
-            Section(header: FormHeader("Permissions")) {
+            Section(header: FormHeader("macOS permissions (System Settings)")) {
+                Text("macOS grants these to Freefall, not Freefall itself: Freefall cannot skip or change them, only open System Settings. If macOS asks again after you rebuild Freefall from source, build it with make app-stable so its signature stays the same.")
+                    .font(T.callout).foregroundStyle(P.ink2)
                 permissionRow("Screen Recording", CGPreflightScreenCaptureAccess()) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
@@ -291,6 +318,17 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    /// What "Never ask" leaves in place; matches the brain (safety/gate.py ordered_verdict).
+    static let neverAskExceptions = "Still asks: text that looks like it changes Freefall's own settings (a best-effort check), and tool calls in Live mode, in tasks started by another app or not by you, or carrying values hidden from the model. Clicks and keys that other apps send through Freefall (MCP) run without asking too. Dangerous commands are always refused, Esc twice still stops everything, and macOS permission prompts are not Freefall's and are unchanged."
+
+    /// What the confirmations toggle does, worded for its state; matches the
+    /// brain (safety/gate.py ordered_verdict).
+    static func confirmRiskyNote(_ on: Bool) -> String {
+        on
+            ? "On (recommended): those clicks and keys wait for your Now. Everything else runs without asking."
+            : "Off: those clicks and keys run without asking. Quitting an app or closing a window still asks, and so do text that changes Freefall's own settings and every tool call unless you chose otherwise in Tools."
     }
 
     /// Running apps for the Private mode picker, keeping the saved one listed.

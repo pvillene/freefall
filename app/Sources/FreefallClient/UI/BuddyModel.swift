@@ -58,6 +58,8 @@ public final class BuddyModel: ObservableObject {
         public var start: Double
         public var pausedFor: Double = 0
         public var hoverStart: Double?
+        /// The brain offers "Allow & remember" (an MCP tool call it may stop asking for).
+        public var rememberable = false
         public func remaining(at time: Double) -> Double {
             let paused = pausedFor + (hoverStart.map { time - $0 } ?? 0)
             return max(0, total - (time - start - paused))
@@ -108,6 +110,8 @@ public final class BuddyModel: ObservableObject {
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
+    /// (id, approved, remember); set by ClientSession. Without it, onConfirm.
+    public var onConfirmReply: ((String, Bool, Bool) -> Void)?
 
     var flight: Flight?
     var landing: [(Double, () -> Void)] = []
@@ -148,7 +152,7 @@ public final class BuddyModel: ObservableObject {
             // on the reply. Leaving the waiting state answers no.
             confirm = nil
             cancelPreview()  // the previewed line will not run
-            onConfirm?(c.id, false)
+            reply(c.id, false, false)
         }
     }
 
@@ -189,27 +193,34 @@ public final class BuddyModel: ObservableObject {
         return injected
     }
 
-    public func requestConfirm(id: String, summary: String, countdown: Double) {
-        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
+    public func requestConfirm(id: String, summary: String, countdown: Double, remember: Bool = false) {
+        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock(), rememberable: remember)
         set(state: .waiting, text: "Waiting for you")
         Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the
     /// first `approveSettle` seconds, never from input Freefall posted.
-    public func answerConfirm(_ approved: Bool, source: ConfirmSource = .program) {
+    /// `remember`: "Allow & remember" (counts only with a yes, and only when
+    /// the brain offered it). It follows the same rules as a yes.
+    public func answerConfirm(_ approved: Bool, source: ConfirmSource = .program, remember: Bool = false) {
         guard let c = confirm else { return }
+        let remember = approved && remember && c.rememberable
         if approved {
             if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
                 onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
                 return
             }
-            onLog?("confirmation \(c.id) approved (\(source.rawValue))")
+            onLog?("confirmation \(c.id) approved\(remember ? " and remembered" : "") (\(source.rawValue))")
         }
         confirm = nil
         if !approved { cancelPreview() }  // declined or timed out: the previewed line will not run
-        onConfirm?(c.id, approved)
+        reply(c.id, approved, remember)
         set(state: approved ? .working : .idle)
+    }
+
+    private func reply(_ id: String, _ approved: Bool, _ remember: Bool) {
+        if let r = onConfirmReply { r(id, approved, remember) } else { onConfirm?(id, approved) }
     }
 
     public func hoverConfirm(_ inside: Bool) {

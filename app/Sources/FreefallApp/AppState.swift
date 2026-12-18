@@ -155,7 +155,17 @@ final class AppState: ObservableObject {
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
-    /// on). Off: Freefall never asks. Sent to the brain in session.create.
+    /// on). Off: those clicks and keys run without asking; quitting an app or
+    /// closing a window still asks, and so does every tool call unless the
+    /// user chose otherwise for that tool (Settings > Tools). Sent to the
+    /// brain in session.create.
+    /// The planner's exact context on its latest turn (Settings > Context).
+    /// In memory only: never saved, gone when Freefall quits.
+    @Published var lastContext: ContextSent?
+    /// "Never ask" (default off): no Freefall confirmation at all, with the
+    /// exceptions the brain keeps (SettingsView.neverAskExceptions). Sent to
+    /// the brain in session.create (confirm_none); only this app may set it.
+    @Published var neverAsk: Bool { didSet { defaults.set(neverAsk, forKey: "neverAsk"); captureChanged(oldValue != neverAsk) } }
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
     @Published var countdown: Int {
         didSet {
@@ -408,6 +418,7 @@ final class AppState: ObservableObject {
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
+        neverAsk = d.object(forKey: "neverAsk") as? Bool ?? false
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
@@ -751,6 +762,7 @@ final class AppState: ObservableObject {
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
+        cfg.confirmNone = neverAsk
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
@@ -828,6 +840,7 @@ final class AppState: ObservableObject {
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
+        s.events.contextSent = { [weak self] c in self?.lastContext = c }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)

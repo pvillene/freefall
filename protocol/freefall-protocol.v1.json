@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "context.view"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -76,7 +76,7 @@
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "ax.query", "context.sent"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -102,6 +102,7 @@
         {"if": {"properties": {"type": {"const": "answer.insert"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AnswerInsert"}}}},
         {"if": {"properties": {"type": {"const": "draw.event"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DrawEvent"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
+        {"if": {"properties": {"type": {"const": "context.sent"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ContextSent"}}}},
         {"if": {"properties": {"type": {"const": "computer.label.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LabelUpdated"}}}},
         {"if": {"properties": {"type": {"const": "computer.commands"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Commands"}}}},
         {"if": {"properties": {"type": {"enum": ["computer.safety.started", "computer.safety.finished"]}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SafetyEvent"}}}},
@@ -132,7 +133,7 @@
 
     "SessionCreate": {
       "x-events": ["session.create"], "x-direction": "client-to-brain", "x-swift": "SessionCreate",
-      "description": "First event of every session. capture \"screen\" (the default) sends the full display; \"app\" (Private mode) only target_app's windows. Without capture, a client that names target_app is treated as \"app\" (older clients). confirmations false: the brain never asks for confirmation (deny rules still apply). app_notes false: the user's per-app notes are never sent to the model in this session. Guide explains and points, never acts.",
+      "description": "First event of every session. capture \"screen\" (the default) sends the full display; \"app\" (Private mode) only target_app's windows. Without capture, a client that names target_app is treated as \"app\" (older clients). confirmations false (owner only): risky clicks and keys run without asking; quitting or closing, text that changes Freefall's own settings and every MCP tool call still ask. confirm_none true (owner only, \"Never ask\"): no Freefall confirmation is asked, except text that changes Freefall's own settings and MCP tool calls outside a task the user started. Deny rules always apply; neither touches the operating system's own permission prompts. app_notes false: the user's per-app notes are never sent to the model in this session. Guide explains and points, never acts.",
       "type": "object",
       "required": ["mode", "modes"],
       "additionalProperties": false,
@@ -147,6 +148,7 @@
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
+        "confirm_none": {"type": "boolean"},
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"},
         "owner_nonce": {"type": "string", "pattern": "^[A-Za-z0-9]{32,128}$", "description": "Fresh per session, from the app that started the brain only."},
@@ -275,8 +277,9 @@
     "ConfirmReply": {
       "x-events": ["confirm.reply"], "x-direction": "client-to-brain", "x-swift": "ConfirmReply",
       "type": "object", "required": ["confirm_id", "approved"], "additionalProperties": false,
-      "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"}},
-      "examples": [{"confirm_id": "0004", "approved": false}]
+      "description": "remember true with approved true: also stop asking for this MCP tool (Settings > Tools lists it and can take it back). Honoured only when the confirm.request offered it (remember true); otherwise it is a plain yes.",
+      "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"}, "remember": {"type": "boolean"}},
+      "examples": [{"confirm_id": "0004", "approved": false}, {"confirm_id": "0005", "approved": true, "remember": true}]
     },
     "ClientState": {
       "x-events": ["client.state"], "x-direction": "client-to-brain", "x-swift": "ClientState",
@@ -445,15 +448,16 @@
     },
     "ConfirmRequest": {
       "x-events": ["confirm.request"], "x-direction": "brain-to-client", "x-swift": "ConfirmRequest",
-      "description": "A client without UI answers from its policy; the default is deny. A timeout is a denial.",
+      "description": "A client without UI answers from its policy; the default is deny. A timeout is a denial. remember true: the pill may offer \"Allow & remember\" (an MCP tool call in a task the user started, for a tool stored in Settings > Tools); a client without UI never remembers.",
       "type": "object", "required": ["confirm_id", "summary", "countdown_s"], "additionalProperties": false,
       "properties": {
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
-        "countdown_s": {"type": "number"}
+        "countdown_s": {"type": "number"},
+        "remember": {"type": "boolean"}
       },
-      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]
+      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}, {"confirm_id": "0006", "cmd_id": "0006", "summary": "MCP tool call: server fx, tool rate, arguments {}", "countdown_s": 60, "remember": true}]
     },
     "InkDraw": {
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",
@@ -514,6 +518,24 @@
         "error": {"type": "string"}
       },
       "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000}]
+    },
+    "ContextSent": {
+      "x-events": ["context.sent"], "x-direction": "brain-to-client", "x-swift": "ContextSent",
+      "description": "What the model was sent, for Settings > Context. source planner (the default): the exact text of one planner turn, the system prompt and the images sent with it (sizes only). source live: what a Live session started with (its instructions and tool list) and a note that its voice and frames stream continuously; no media, and nothing per frame. Sent only to the client that proved the owner token and declared the context.view capability, never logged: it holds the user's memory, notes and instructions. excluded: the sections the user left out; instructions: whether their custom instructions were included.",
+      "type": "object", "required": ["turn", "system", "text", "images", "excluded", "instructions"], "additionalProperties": false,
+      "properties": {
+        "source": {"enum": ["planner", "live"]},
+        "turn": {"type": "integer", "minimum": 1},
+        "system": {"type": "string"},
+        "text": {"type": "string"},
+        "images": {"type": "array", "items": {
+          "type": "object", "required": ["width", "height", "bytes"], "additionalProperties": false,
+          "properties": {"width": {"type": "integer", "minimum": 0}, "height": {"type": "integer", "minimum": 0}, "bytes": {"type": "integer", "minimum": 0}}
+        }},
+        "excluded": {"type": "array", "items": {"enum": ["transcript", "tasks", "memory", "history", "app_notes", "elements", "cursor", "client_state"]}},
+        "instructions": {"type": "boolean"}
+      },
+      "examples": [{"source": "live", "turn": 1, "system": "You are Freefall...", "text": "Live mode streams continuously...", "images": [], "excluded": [], "instructions": false}, {"source": "planner", "turn": 1, "system": "You control a Mac...", "text": "Task: open Mail\nScreenshot: 1280x800 px", "images": [{"width": 1280, "height": 800, "bytes": 81234}], "excluded": ["elements"], "instructions": true}]
     },
     "LiveTranscript": {
       "x-events": ["live.transcript"], "x-direction": "brain-to-client", "x-swift": "LiveTranscript",

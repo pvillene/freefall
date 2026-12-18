@@ -287,6 +287,10 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        # Settings > Safety "Never ask" (session.create confirm_none, owner
+        # only): every Freefall confirmation runs without asking, with the
+        # exceptions in SafetyGate.ordered_verdict. Off by default.
+        self.confirm_none = False
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -445,6 +449,9 @@ class Session:
             self.confirmations = True  # anyone may ask for confirmations
         elif asked is False and self.owner:
             self.confirmations = False  # only the app that started the brain turns them off
+        # Like confirmations false: only the app that started the brain, and
+        # only an explicit true; anything else keeps asking.
+        self.confirm_none = data.get("confirm_none") is True and self.owner is True
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
@@ -753,7 +760,10 @@ class Session:
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
-                    self.resolve(d["confirm_id"], d["approved"] is True)
+                    # "remember": a yes that also asks not to be asked for this
+                    # tool again (WireGate.ask honours it only where it offered it).
+                    yes = d["approved"] is True
+                    self.resolve(d["confirm_id"], "remember" if yes and d.get("remember") is True else yes)
             case "computer.input.nack":
                 await self.stop()
                 if d.get("scope") == "escape":
@@ -938,17 +948,22 @@ class Session:
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
+        # What the user chose to send (Settings > Context), read per task so a
+        # change applies to the next one; a bad file sends what was always sent.
+        prefs = b.context_prefs = self.context_prefs()
         # ax_focus (app text: a name and dialog text) is for the safety gate
         # only; the planner sees the app through the screenshot and the
         # element table. drive_consent is not the planner's business either.
         state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent")}
-        if state_hint:
+        if state_hint and prefs.on("client_state"):
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
-        if planning and self.memory:
+        if planning and self.memory and prefs.on("memory"):
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
-        if planning and not guide and (earlier := self.history):
+        if planning and self.shows_context():
+            b.on_context = self.context_sent
+        if planning and not guide and prefs.on("history") and (earlier := self.history):
             hint = history_hint(earlier)
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
@@ -1041,6 +1056,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
             self.user_tasks.add(t.id)
+        b.user_origin = user is True  # trusted tools skip the pill only in the user's own tasks
         self.stopped.discard(t.id)
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
@@ -1144,6 +1160,7 @@ class Session:
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
                             b = self.planning = self.brain(planning=True)
+                            b.user_origin = t.id in self.user_tasks
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)
@@ -1472,6 +1489,58 @@ class Session:
     def _task_lane(self):
         return getattr(self.tool_source, "lane_for_start", self.tool_source.lane)()
 
+    def context_prefs(self):
+        """Settings > Context (<data_dir>/context.json); defaults without a data dir."""
+        from ..context_prefs import ContextPrefs, ContextStore
+
+        data_dir = getattr(self.cfg, "data_dir", "") or ""
+        if not data_dir.strip():
+            return ContextPrefs()
+        # A bad file sends the defaults; Settings > Context shows why (cmd_context).
+        return ContextStore.in_data_dir(data_dir).load()[0]
+
+    def shows_context(self) -> bool:
+        """Each turn's exact text goes back only to the app that started this
+        brain (owner proof), and only when it asked (`context.view`): it holds
+        the user's memory and notes, which no other local client may read."""
+        return self.owner is True and "context.view" in self.capabilities
+
+    async def context_sent(self, payload: dict) -> None:
+        await self.emit(
+            "context.sent",
+            source="planner",
+            turn=payload["turn"],
+            system=payload["system"],
+            text=payload["text"],
+            images=payload["images"],
+            excluded=payload["excluded"],
+            instructions=payload["instructions"],
+        )
+
+    async def live_context_sent(self, prompt: str, tools: list[str], fps, instructions: bool) -> None:
+        """What a Live session starts with, for Settings > Context: its
+        instructions and the tools it may use. The voice and the frames it
+        streams afterwards are neither shown nor kept: no media in this event."""
+        if not self.shows_context():
+            return
+        rate = f"up to {fps:g} per second" if isinstance(fps, (int, float)) and fps > 0 else "as they change"
+        text = (
+            "Live mode streams continuously and is not shown turn by turn: your microphone audio and "
+            f"screen frames ({rate}) go to the Live model as they happen, and Freefall keeps neither. "
+            "Tasks Live hands to the planner show up here as planner turns.\n"
+            "Tools offered to Live: " + (", ".join(tools) if tools else "none")
+        )
+        await self.emit(
+            "context.sent",
+            source="live",
+            turn=1,
+            system=prompt,
+            text=text,
+            images=[],
+            excluded=[],
+            instructions=instructions,
+        )
+
     def may_call_tools(self) -> bool:
         """MCP tool calls need a person to say yes. Two conditions, both
         required, fail closed: the client proved the owner token (it is the
@@ -1517,6 +1586,11 @@ class Session:
             if self.frames_held is not None:
                 return {"ok": False, "state": "not_sent", "error": self.held_message()}
             b = self.brain(tools=lane)
+            # Live always asks, trusted tool or not: it watches the screen for
+            # an open-ended time and calls tools on its own, so injected text
+            # could reach a trusted tool with no request of the user's behind it
+            # (security review). Tasks Live hands to the planner ask too (user=False).
+            b.user_origin = False
             try:
                 return await b.tool_call(cmd, sending=sending)
             except Exception as exc:  # e.g. AgentActing (before the gate), or an error after the send
