@@ -20,8 +20,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+
+from brain_host import as_brain_host  # noqa: E402
 
 from freefall import mcp_trace  # noqa: E402
 from freefall.live.agent import LiveAgent  # noqa: E402
@@ -410,6 +414,12 @@ class ConfirmAndLaneCallTests(TraceFileMixin, LiveSessionBase):
 
 
 class PlannerTraceTests(TraceFileMixin, PlannerBase):
+    @pytest.fixture(autouse=True)
+    def _mac_brain(self, monkeypatch):
+        # PlannerBase.make builds a macOS gate: the brain reads key names like a
+        # Mac on every runner (tests/conftest.py), as in test_elements.py.
+        as_brain_host(monkeypatch, "macos")
+
     async def test_planner_calls_are_traced_without_content(self):
         async def yes(cmd, v):
             return True
