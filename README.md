@@ -339,6 +339,35 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+### MCP tools for the planner and Live (experimental, off by default)
+
+The other direction: Freefall can call tools on local MCP servers you add, next to its clicks and keys. The planner writes one line, and Live mode gets each enabled tool as a function named `mcp__SERVER__TOOL`:
+
+```
+call fx.ecb_rate {"from":"GBP","to":"EUR","date":"2026-11-20"}
+```
+
+In the app: **Settings > Tools**. Add a local server (a command and its arguments), press *List tools*, and turn on the tools you want, one by one. Every tool starts off. The brain keeps the list in `~/.freefall/tools.json` (`data_dir`); from the command line, `freefall tools add -- NAME COMMAND [ARGS...]`, `freefall tools probe NAME`, `freefall tools enable NAME TOOL`. Servers can also go in `~/.config/freefall/config.toml`; a `./freefall.toml` in a folder cannot add one, and cannot move `data_dir`.
+
+```toml
+[mcp_servers.files]
+command = "my-mcp-server"                 # a local program over stdio
+args = ["--read-only"]
+env_vars = ["MY_SERVER_HOME"]             # it gets HOME, PATH and these; no model keys
+enabled_tools = ["search"]                # the only tools offered
+```
+
+- **Every call asks first**, in the planner and in Live, and the confirmation shows the server, the tool and the exact arguments that are sent. No tool is exempt: `read_only_tools` (accepted in the config file for compatibility) and a server's own read-only claim change nothing in this build. Turning confirmations off does not turn this off. A no, no answer, or a timeout means the call is not made.
+- A call whose confirmation would be too long to show in full (600 characters), whose arguments are nested too deep to check, or whose arguments contain text Freefall's deny rules block (for example `sudo` or `rm -rf`) is refused without asking.
+- Dry-run plans a call and never makes it. Guide never calls. Esc twice cuts a running call short.
+- A planner call ends its turn; the result comes back on the next turn marked as untrusted text, fenced and cut to 4,000 characters. In Live, the result is returned to the model the same way, or, for a call still running after a few seconds, normally in one note when it ends (best effort: a failed or slow send, or closing Live meanwhile, loses it). Control and format characters in a result (bidi overrides, zero-width characters, but also the joiner in some emoji and private-use characters) are replaced with `�`, and runs of two or more `<` or `>` are spaced out (`a << b` reads `a < < b`). The marking is a hint to the model, not a security boundary: a result can still contain instructions, and the protection is that any call it leads to asks first.
+- Long calls: each server's `call_timeout_s` (default 30, at most 3600; `freefall tools timeout NAME SECONDS`). A call is never retried. When it times out or is stopped (Esc twice, task stop, a dropped connection) Freefall stops waiting and closes the connection; the server may or may not have acted, and a late answer is not read. Until it ends, other actions wait (the Live reply says busy).
+- Arguments leave your computer and go to that server. Freefall writes them after looking at your screen, so add only servers you trust with what is on it.
+- Only a client that shows the owner token of the brain it started and says it shows confirmations to a person (the `human-confirm` capability, sent by the app with its pill) gets tools. `freefall-client` sends that capability only with an overlay and, without one, refuses every tool call whatever `--confirm` says; the Windows and Linux clients never send it.
+- **Limit:** both are the client's own word. The brain cannot check that a person saw and answered a confirmation. A program running as you that starts its own brain with its own token and claims the capability can approve its own calls. The confirmation protects you from the model and from tool results, not from such a program, which can already act as you.
+- A tool turned off in Settings while a task runs is refused for the rest of that task.
+- Not in this build: HTTP servers (`url`), tokens kept in the Keychain, and environment variables from Settings (use `env_vars` in the config file). Listing a server's tools starts its program, in Dry-run too.
+
 ## Use any model
 
 | Provider string | Uses |
@@ -415,6 +444,7 @@ press #N            type #N "text"      focus #N             (accessibility elem
 open "Safari"       open "Downloads"                        (open an app or a folder)
 open "https://example.com"   open "mailto:hello@example.com"  (Mac app, web page or mail draft)
 point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
+call SERVER.TOOL {"arg": "value"}                            (an MCP tool you listed, when configured)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
 ```
 
@@ -454,6 +484,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
+| A tool server you listed (off by default) | The arguments the planner writes for a call | Per call, only after you confirm |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.

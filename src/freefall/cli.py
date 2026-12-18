@@ -737,6 +737,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .safety import KillSwitch, SafetyGate, terminal_confirm
     from .tasks import TaskStore
     from .telemetry import Telemetry
+    from .tool_lane import tool_lane
 
     live = bool(args.live)
     clock = SessionClock()
@@ -830,6 +831,7 @@ async def _run_async(args, cfg: Config) -> int:
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
+        tools=tool_lane(cfg),
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,
@@ -1399,6 +1401,28 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+
+    tools = sub.add_parser("tools", help="MCP tool servers for the planner and Live (Settings > Tools)")
+    tools.add_argument("--config", help="TOML config path")
+    tools.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
+    tsub = tools.add_subparsers(dest="tools_cmd")
+    tsub.add_parser("list", help="show the stored servers and their enabled tools (the default)")
+    ta = tsub.add_parser("add", help="add a local (stdio) server, all tools off: freefall tools add -- NAME CMD [ARGS...]")
+    ta.add_argument("name")
+    ta.add_argument("command")
+    ta.add_argument("args", nargs=argparse.REMAINDER)
+    tr = tsub.add_parser("remove", help="forget a server")
+    tr.add_argument("name")
+    tp = tsub.add_parser("probe", help="start a stored server once and list every tool it offers (calls none)")
+    tp.add_argument("name")
+    for verb, what in (("enable", "turn one tool on"), ("disable", "turn one tool off")):
+        tt = tsub.add_parser(verb, help=what)
+        tt.add_argument("name")
+        tt.add_argument("tool")
+    tt = tsub.add_parser("timeout", help="seconds one call to a server may take (1-3600; 0: the 30 s default)")
+    tt.add_argument("name")
+    tt.add_argument("seconds", type=int)
+    tools.set_defaults(func=cmd_tools)
     return p
 
 
@@ -1499,6 +1523,77 @@ def _notes_json(args, cfg, store) -> int:
     except AppNotesError as exc:
         out.update(ok=False, error=out["error"] or str(exc))
     print(json.dumps(out, ensure_ascii=True))
+    return 0 if out["ok"] else 1
+
+
+def cmd_tools(args) -> int:
+    """`freefall tools`: the MCP tool servers Settings > Tools manages
+    (<data_dir>/tools.json, tool_store.py). With --json, one JSON object for
+    Freefall.app: {ok, error, servers, tools}. `probe` is the only command
+    that starts a server: it lists its tools and calls none."""
+    from .tool_lane import _failure, probe
+    from .tool_store import ToolStore, ToolStoreError
+
+    as_json = getattr(args, "json", False)
+    out: dict = {"ok": True, "error": None, "servers": {}, "tools": None}
+    try:
+        cfg = _config_from_args(args)
+    except ConfigError as exc:
+        if not as_json:
+            raise
+        out.update(ok=False, error=f"The brain's config file has an error, so tools cannot be changed: {exc}")
+        print(json.dumps(out, ensure_ascii=True))
+        return 2
+    store = ToolStore.in_data_dir(cfg.data_dir)
+    try:
+        match args.tools_cmd or "list":
+            case "add":
+                # `add -- NAME COMMAND ARGS...`: argparse consumes that first "--", and every
+                # later word, a "--" or "-x" included, is the server's own (Freefall.app sends this form).
+                store.add(args.name, args.command, list(args.args))
+            case "remove":
+                if not store.remove(args.name):
+                    out.update(ok=False, error=f"no tool server named {args.name!r}")
+            case "timeout":
+                store.set_timeout(args.name, args.seconds or None)
+            case "enable":
+                store.set_tool(args.name, args.tool, enabled=True)
+            case "disable":
+                store.set_tool(args.name, args.tool, enabled=False)
+            case "probe":
+                spec = store.servers().get(args.name)
+                if spec is None:
+                    out.update(ok=False, error=f"no tool server named {args.name!r}")
+                else:
+                    try:
+                        found = asyncio.run(probe(spec))
+                    except Exception as exc:  # the server's own failure, secrets scrubbed (redact)
+                        out.update(ok=False, error=f"tool server {args.name!r} did not answer: {_failure(exc)}")
+                    else:
+                        on = set(spec["enabled_tools"])
+                        out["tools"] = [{**t, "enabled": t["name"] in on} for t in found]
+    except ToolStoreError as exc:
+        out.update(ok=False, error=str(exc))
+    try:
+        out["servers"] = store.servers()  # what is stored now, also after a refused change
+    except ToolStoreError as exc:
+        out.update(ok=False, error=out["error"] or str(exc))
+    if as_json:
+        print(json.dumps(out, ensure_ascii=True))
+        return 0 if out["ok"] else 1
+    if out["error"]:
+        print(f"error: {out['error']}", file=sys.stderr)
+    for name, spec in out["servers"].items():
+        print(f"{name}: {spec['command']} {' '.join(spec['args'])}".rstrip())
+        print(f"  enabled: {', '.join(spec['enabled_tools']) or 'none'}")
+    if out["tools"] is not None:
+        for t in out["tools"]:
+            mark = "on " if t["enabled"] else "off"
+            hint = " (server says read-only)" if t["read_only_hint"] else ""
+            print(f"  [{mark}] {t['name']}{hint}: {t['description']}")
+    if not out["servers"] and out["ok"]:
+        print("no tool servers yet: freefall tools add -- NAME COMMAND [ARGS...]")
+    print("Every tool call asks you first, showing the server, the tool and the arguments.")
     return 0 if out["ok"] else 1
 
 

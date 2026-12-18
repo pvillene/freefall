@@ -2,12 +2,13 @@
 
 import base64
 import math
+import time
 import uuid
 from contextlib import suppress
 from io import BytesIO
 
 from PIL import Image
-from .. import draw
+from .. import draw, mcp_trace
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
@@ -176,6 +177,7 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        asked = time.monotonic()
         approved = await s.request(
             key,
             "confirm.request",
@@ -185,6 +187,8 @@ class WireGate(SafetyGate):
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
+        if cmd.verb == "call":  # how the pill was answered: yes, no, or no answer (optional trace)
+            mcp_trace.confirm(cmd.args.get("server"), cmd.args.get("tool"), approved, asked)
         await s.label("Working")
         return approved is True
 
@@ -199,6 +203,29 @@ class WireGate(SafetyGate):
             reason=v.reason,
         )
         return await super().finalize(cmd, v)
+
+
+UNKNOWN = "the server may or may not have acted on it; it is not tried again"
+
+
+def live_reply(outcome: dict, status: str) -> dict:
+    """The Live tool reply for one call's outcome (Brain.last_call). Honest
+    about what is known: only `answered` means the server answered; a cut,
+    a timeout or a failure says the server may or may not have acted."""
+    state = outcome.get("state", "not_sent")
+    out = {"ok": state == "answered", "state": state, "status": status}
+    if outcome.get("result"):
+        out["untrusted_result"] = outcome["result"]
+    if state == "not_sent":
+        out["error"] = f"not sent: {status}"
+    elif state == "sending":
+        # Approved and its send planned, then no outcome recorded (an error on this side).
+        out["error"] = f"approved, outcome unknown; {UNKNOWN}"
+    elif state == "cut":
+        out["error"] = f"stopped on this side while waiting for the server; {UNKNOWN}"
+    elif state in ("failed", "timed_out"):
+        out["error"] = f"{state.replace('_', ' ')}; {UNKNOWN}"
+    return out
 
 
 class DryRunOnly(ValueError):
@@ -501,6 +528,8 @@ class SessionBrain(Brain):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if self.refuses_long_type(cmd, timing, assessment):
             return  # too long for Windows Drive: no command id, the model splits it next turn
+        if self.refuses_call(cmd, timing, assessment):
+            return  # not a tool this brain offers: no command id, the run goes on
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         s.serial += 1
@@ -649,6 +678,27 @@ class SessionBrain(Brain):
                 # back to Listening: never leave the mouse button down.
                 await self._let_go_bounded("direct commands ended")
         return self.confirmed
+
+    async def tool_call(self, cmd, sending=None):
+        """One `call` line from Live (Session.live_call), through the same
+        _dispatch as the planner's: the allowlist (refuses_call), the gate's
+        confirmation with server, tool and arguments, Dry-run, Esc twice.
+        Returns the Live tool reply; the result only as fenced untrusted text."""
+        frame = self.ring.newest()
+        if not frame:
+            return {"ok": False, "state": "not_sent", "error": "no screen frame yet"}
+        self.task = "Live tool call"
+        self.live_tool_call = True  # for the optional MCP trace (mcp_trace.lane_call): not a planner call
+        with self.acting():
+            # Under the acting lock, on a brain made for this one call (Session.live_call):
+            # no other call can see or overwrite this state or this signal.
+            self.last_call = None
+            self.tool_sending = sending  # Live: approved, send planned (not proof of any send)
+            t = self.clock.now()
+            await self._dispatch(cmd, ActionTiming(1, 1, cmd.raw, frame.t, t, t, t, t), frame)
+        outcome = self.last_call or {"state": "not_sent"}  # this call's own (None: refused before the gate)
+        status = self.confirmed[-1] if self.confirmed else f"{cmd.raw} (not run)"
+        return live_reply(outcome, status)
 
     async def _release_after_stalled_move(self):
         """The move back stalled: send `release mouse` without waiting for

@@ -1,0 +1,30 @@
+{
+  "name": "freefall-monorepo",
+  "private": true,
+  "description": "Turborepo layer for the JS workspaces plus thin, uncached wrappers over existing Makefile targets (MONOREPO-TURBO.md). Python, Swift and Rust keep their own tooling.",
+  "packageManager": "npm@11.6.0",
+  "workspaces": [
+    "packages/*",
+    "web/*"
+  ],
+  "scripts": {
+    "build": "TURBO_TELEMETRY_DISABLED=1 turbo run build",
+    "test": "TURBO_TELEMETRY_DISABLED=1 turbo run test",
+    "typecheck": "TURBO_TELEMETRY_DISABLED=1 turbo run typecheck",
+    "dev:atlas": "TURBO_TELEMETRY_DISABLED=1 turbo run dev --filter=@freefall/agent-atlas",
+    "native": "TURBO_TELEMETRY_DISABLED=1 turbo run --concurrency=1",
+    "native:venv": "make venv",
+    "brain:test": "make test-brain",
+    "schema:check": "make ci-schema",
+    "macos:test": "make ci-swift",
+    "protocol:test": "make test-protocol",
+    "clients:test": "make test-clients",
+    "tree:check": "make ci-leaks ci-conflicts"
+  },
+  "devDependencies": {
+    "turbo": "2.11.14"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

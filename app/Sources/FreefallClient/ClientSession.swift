@@ -253,10 +253,24 @@ public final class ClientSession {
         overlay?.drawing.store.clear(byUser: true)
     }
 
+    /// Sent only with an overlay: a person answers this client's confirmations.
+    public static let humanConfirmCapability = "human-confirm"
+
+    /// A confirmation with no overlay to show it on: the --confirm policy
+    /// answers, except an MCP tool call, which is always refused here (no
+    /// person saw the server, the tool and the arguments).
+    public static func answerWithoutUI(summary: String, policy: Bool?) -> Bool {
+        if summary.hasPrefix(ConfirmPill.toolCallPrefix) { return false }
+        return policy ?? false
+    }
+
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
         if overlay != nil {
+            // The pill asks a person (BuddyModel: no self-approval, no posted input).
+            // Without it no tool call is ever offered to this client (session.py).
+            c.append(Self.humanConfirmCapability)
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
         }
@@ -929,7 +943,7 @@ public final class ClientSession {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
         } else {
-            let ok = config.autoConfirm ?? false
+            let ok = Self.answerWithoutUI(summary: r.summary, policy: config.autoConfirm)
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
             send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: ok))
         }

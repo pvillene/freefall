@@ -6,7 +6,8 @@ Order of checks:
    that starts an agent asks.
 2. Always-confirm rules (key combos that delete files, quit an app or close
    a window or tab, send shortcuts, typed text with a line break: it presses Return mid-text, which can send
-   a message).
+   a message). A `call` line (tool lane) always asks, read-only or not:
+   its arguments leave this computer.
 3. Decider `risk` score for mutating commands, with a timeout; the offline
    heuristic answers if the decider is slow or fails. The question asks only
    about irreversible, high-risk actions: sending a message or email,
@@ -1236,6 +1237,41 @@ def plain_line(text: str) -> bool:
     return not has_line_break(text) and not any(unicodedata.category(ch) in ("Cc", "Cf") for ch in text)
 
 
+MAX_ARG_DEPTH = 32
+# A tool call's confirmation (describe_command) is shown whole, wrapped, or the call is refused.
+# 300 keeps the wrapped pill to about six lines at 380 pt (BuddyViews.swift ConfirmPill).
+MAX_CONFIRM_CHARS = 300
+MAX_ARG_STRINGS = 10_000
+
+
+def _strings_in(value: object, keys: bool = True) -> list[str] | None:
+    """Every string in a JSON value (keys too), in document order, for the
+    text rules. None when the value cannot be read in full (nested deeper
+    than MAX_ARG_DEPTH, more than MAX_ARG_STRINGS strings, or a type JSON
+    does not have): the caller denies, so a limit of this check never hides
+    a deny rule."""
+    out: list[str] = []
+    stack: list[tuple[object, int]] = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > MAX_ARG_DEPTH:
+            return None
+        if isinstance(item, str):
+            out.append(item)
+            if len(out) > MAX_ARG_STRINGS:
+                return None
+        elif isinstance(item, dict):
+            for k, v in reversed(list(item.items())):  # reversed onto the stack: popped in order
+                stack.append((v, depth + 1))
+                if keys:
+                    stack.append((k, depth + 1))
+        elif isinstance(item, list):
+            stack.extend((v, depth + 1) for v in reversed(item))
+        elif item is not None and not isinstance(item, (bool, int, float)):
+            return None
+    return out
+
+
 @dataclass
 class Verdict:
     action: str  # allow | confirm | deny
@@ -1410,6 +1446,34 @@ class SafetyGate:
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
+        if cmd.verb == "call":
+            # Tool lane: every MCP tool call asks, with the server, the tool
+            # and the exact arguments (dispatch.ask, describe_command). No
+            # exemption: not `read_only_tools`, not a server's readOnlyHint,
+            # not anything in the line (the parser and the model set no flag
+            # this reads). No answer, a timeout or a no is a deny (finalize).
+            # A deny rule wins over that ask, never the other way round: the
+            # rules for typed text (dangerous shell text, starting another
+            # agent with its checks off) also read every string in the
+            # arguments, since a tool may run them.
+            why = f"tool call: {cmd.args.get('asks_because') or 'every tool call asks'}"
+            strings = _strings_in(cmd.args.get("arguments"))
+            if strings is None:
+                return Verdict("deny", "tool call arguments too deep or too large to check")
+            shown = describe_command(cmd)
+            if len(shown) > MAX_CONFIRM_CHARS or not shown.isprintable():
+                # The user must see everything that is sent: refuse rather than ask with a cut summary.
+                return Verdict("deny", f"tool call too long to show in full in a confirmation ({MAX_CONFIRM_CHARS} max)")
+            # One string at a time, and all of them joined both ways, so a
+            # command split over several arguments (["rm", "-rf", "/"]) is read whole.
+            values = _strings_in(cmd.args.get("arguments"), keys=False) or []
+            v = None
+            for text in ("\n".join(strings), " ".join(strings), " ".join(values), *strings):
+                got = self.text_rules(text)
+                if got is not None and got.action == "deny":
+                    return got
+                v = v or got
+            return Verdict("confirm", why + (f"; {v.reason}" if v is not None else ""))
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)
@@ -1673,6 +1737,8 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
+        if v.action == "confirm" and not self.confirmations and cmd.verb == "call":
+            return v  # confirmations off covers clicks and keys; a tool call still asks
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
