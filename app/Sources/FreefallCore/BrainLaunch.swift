@@ -240,6 +240,9 @@ public enum BrainLaunch {
         public var arguments: [String]
         /// True for the brain shipped inside Freefall.app (the DMG build).
         public var bundled = false
+        /// The `src` folder this command is pinned to: a source build always
+        /// runs its own checkout's code, whatever its Python would import.
+        public var source: String? = nil
     }
 
     /// The brain shipped inside Freefall.app by scripts/build_dmg.sh: a
@@ -336,7 +339,9 @@ public enum BrainLaunch {
     }
 
     /// The same interpreter search for any `python ARGS` (the updater runs
-    /// `-m freefall.cli update ...` with it).
+    /// `-m freefall.cli update ...` with it). The brain, Settings > Context,
+    /// Tools, Notes, speech models and the updater all come through here, so
+    /// they always run the same code.
     public static func pythonCommand(_ pythonArguments: [String], install: Install?, bundlePath: String,
                                      uvCandidates: [String], exists: (String) -> Bool) throws -> Command {
         let cli = pythonArguments
@@ -345,6 +350,9 @@ public enum BrainLaunch {
             return Command(executable: bundled, arguments: bundledFlags + cli, bundled: true)
         }
         let nearRoot = rootNextTo(bundlePath: bundlePath)
+        if let own = ownSource(bundlePath: bundlePath, exists: exists) {
+            return try sourceBuildCommand(cli, own: own, install: install, uvCandidates: uvCandidates, exists: exists)
+        }
         let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
         let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }
         if let py = pythons.compactMap({ $0 }).first(where: exists) {
@@ -356,14 +364,76 @@ public enum BrainLaunch {
         throw LaunchError.notInstalled
     }
 
+    /// The checkout the app was built from, when it holds the brain's source:
+    /// only for the build layout `<root>/app/build/<name>.app`, so an app
+    /// moved anywhere else never trusts whatever folder sits three levels up.
+    static func ownSource(bundlePath: String, exists: (String) -> Bool) -> String? {
+        let parts = URL(fileURLWithPath: bundlePath).standardizedFileURL.pathComponents
+        guard parts.count >= 4, parts[parts.count - 2] == "build", parts[parts.count - 3] == "app",
+              parts[parts.count - 1].hasSuffix(".app") else { return nil }
+        let root = rootNextTo(bundlePath: bundlePath)
+        return exists(root + "/pyproject.toml") && exists(root + "/src/freefall/cli.py") ? root : nil
+    }
+
+    /// A source build runs the code of its own checkout, never an older copy
+    /// that brain.json happens to name: its own .venv first; else the recorded
+    /// Python; else `uv run` here. The Python is never changed, only how it is
+    /// started: always pinned to this checkout's src/. Where a Python lives
+    /// proves nothing about what it imports: brain.json's root, a Python
+    /// outside the checkout, a .venv linked to another one, or a .venv really
+    /// here holding an editable install of an older checkout can all load
+    /// another copy. The bootstrap checks the real path it loaded instead.
+    /// (`uv run --project` syncs this checkout's own environment first.)
+    static func sourceBuildCommand(_ cli: [String], own: String, install: Install?, uvCandidates: [String],
+                                   exists: (String) -> Bool) throws -> Command {
+        let src = own + "/src"
+        let ownVenv = own + "/.venv/bin/python"
+        let recorded = [install?.python, install?.root.map { $0 + "/.venv/bin/python" }].compactMap { $0 }
+        if let py = ([ownVenv] + recorded).first(where: exists) {
+            return Command(executable: py, arguments: pinnedFlags + [pinBootstrap, src] + cli, source: src)
+        }
+        if let uv = uvCandidates.first(where: exists) {
+            return Command(executable: uv, arguments: ["run", "--quiet", "--project", own, "python"] + cli)
+        }
+        throw LaunchError.notInstalled
+    }
+
+    /// `-I` keeps PYTHONPATH, user site-packages and the current folder out;
+    /// `-u` keeps the brain's log unbuffered (-I ignores PYTHONUNBUFFERED).
+    public static let pinnedFlags = ["-I", "-u", "-c"]
+
+    /// Runs `freefall.cli` from the folder given first, then the usual
+    /// `-m freefall.cli ARGS`. It refuses to run any other copy: an editable
+    /// install of an older checkout must never answer for this app.
+    public static let pinBootstrap = """
+    import os, sys
+    src, rest = sys.argv[1], sys.argv[2:]
+    if rest[:2] != ["-m", "freefall.cli"]:
+        sys.exit("freefall: the app's launcher expected -m freefall.cli")
+    sys.path.insert(0, src)
+    import freefall.cli as cli
+    got = os.path.realpath(cli.__file__)
+    if not got.startswith(os.path.realpath(src) + os.sep):
+        sys.exit("freefall: this app's brain is in %s but Python loaded %s" % (src, got))
+    sys.argv = [cli.__file__] + rest[2:]
+    sys.exit(cli.main(rest[2:]))
+    """
+
     public static let notInstalledMessage =
         "Freefall could not find its brain. In the Freefall folder, run: make app"
 
     /// Turn the tail of the brain's log into one plain sentence. `bundled`:
     /// the brain shipped inside the app, so the fix is a fresh download, not
     /// `make app`.
-    public static func explain(logTail: String, port: Int, bundled: Bool = false) -> String {
+    /// `source`: a source build pinned to its own src/ (Command.source).
+    public static func explain(logTail: String, port: Int, bundled: Bool = false, source: String? = nil) -> String {
         let t = logTail
+        if let source, t.contains("this app's brain is in") || t.contains("No module named")
+            || t.contains("ModuleNotFoundError") {
+            let root = URL(fileURLWithPath: source).deletingLastPathComponent().path
+            return "This copy of Freefall runs the brain in \(root), but the Python it found cannot run that code: "
+                + "it lacks a package or loads another copy of Freefall. In \(root), run: make app"
+        }
         if bundled && (t.contains("No module named") || t.contains("ModuleNotFoundError")
             || t.contains("Library not loaded") || t.contains("code signature")) {
             return "Freefall's built-in brain is damaged. Download Freefall again and replace the app."

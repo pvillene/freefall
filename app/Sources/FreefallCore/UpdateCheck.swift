@@ -206,8 +206,31 @@ public enum UpdateCheck {
             self.init(executable: command.executable, prefix: flags, environment: environment)
         }
 
+        /// How a run ended, for callers that must say why it failed.
+        public enum Result: Equatable {
+            case launchFailed(String)  // the executable could not start
+            case timedOut(TimeInterval)  // killed after the timeout
+            /// It exited: its status, stdout, and the last lines of stderr
+            /// (progress lines included, at most `stderrLimit` characters).
+            case finished(status: Int32, stdout: Data, stderr: String)
+
+            public var stdout: Data? {
+                if case .finished(_, let out, _) = self { return out }
+                return nil
+            }
+        }
+
+        static let stderrLimit = 4000
+
+        /// stdout of a run that finished, whatever its status; nil when it
+        /// could not start or timed out (the updater's long-standing contract).
         public func run(_ arguments: [String], timeout: TimeInterval,
                         progress: @escaping (Int64, Int64) -> Void = { _, _ in }) -> Data? {
+            execute(arguments, timeout: timeout, progress: progress).stdout
+        }
+
+        public func execute(_ arguments: [String], timeout: TimeInterval,
+                            progress: @escaping (Int64, Int64) -> Void = { _, _ in }) -> Result {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: executable)
             p.arguments = prefix + arguments
@@ -219,6 +242,7 @@ public enum UpdateCheck {
             p.standardError = err
             p.standardInput = FileHandle.nullDevice
             var collected = Data()
+            var errTail = ""
             let lock = NSLock()
             out.fileHandleForReading.readabilityHandler = { h in
                 let d = h.availableData
@@ -227,7 +251,9 @@ public enum UpdateCheck {
             var pending = ""
             func lines(_ d: Data, flush: Bool) {
                 lock.lock()
-                pending += String(decoding: d, as: UTF8.self)
+                let text = String(decoding: d, as: UTF8.self)
+                errTail = String((errTail + text).suffix(Runner.stderrLimit))
+                pending += text
                 if flush { pending += "\n" }
                 var found: [(Int64, Int64)] = []
                 while let nl = pending.firstIndex(of: "\n") {
@@ -239,17 +265,26 @@ public enum UpdateCheck {
                 for (d, t) in found { progress(d, t) }
             }
             err.fileHandleForReading.readabilityHandler = { h in lines(h.availableData, flush: false) }
-            do { try p.run() } catch { return nil }
+            do { try p.run() } catch {
+                out.fileHandleForReading.readabilityHandler = nil
+                err.fileHandleForReading.readabilityHandler = nil
+                return .launchFailed(error.localizedDescription)
+            }
             let deadline = Date().addingTimeInterval(timeout)
             while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if p.isRunning { p.terminate(); p.waitUntilExit(); return nil }
+            if p.isRunning {
+                p.terminate(); p.waitUntilExit()
+                out.fileHandleForReading.readabilityHandler = nil
+                err.fileHandleForReading.readabilityHandler = nil
+                return .timedOut(timeout)
+            }
             p.waitUntilExit()
             out.fileHandleForReading.readabilityHandler = nil
             err.fileHandleForReading.readabilityHandler = nil
             let rest = out.fileHandleForReading.readDataToEndOfFile()
             lines(err.fileHandleForReading.readDataToEndOfFile(), flush: true)
             lock.lock(); defer { lock.unlock() }
-            return collected + rest
+            return .finished(status: p.terminationStatus, stdout: collected + rest, stderr: errTail)
         }
 
         public func check(current: String, timeout: TimeInterval = 60) -> Outcome {
