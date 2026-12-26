@@ -188,7 +188,7 @@ public final class BrainProcess {
         }
         let tail = BrainLaunch.redact(logTail(), secrets: Array(keys.values))
         stopNow()
-        return .failed(BrainLaunch.explain(logTail: tail, port: port, bundled: cmd.bundled))
+        return .failed(BrainLaunch.explain(logTail: tail, port: port, bundled: cmd.bundled, source: cmd.source))
     }
 
     /// The app went away without quitting cleanly (tests only): close the

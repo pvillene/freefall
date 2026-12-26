@@ -95,6 +95,67 @@ public enum ContextSettings {
         return try? JSONDecoder().decode(Answer.self, from: Data(last.utf8))
     }
 
+    /// What a run of `context --json` gave: the brain's answer, or why there
+    /// is none, in words that say what happened (not "did not answer" for a
+    /// brain that answered "unknown command"). `where` names the brain's code
+    /// (Command.source, else its Python) for the older-brain case.
+    /// `pinned`: a source build pinned to its own src/ (Command.source);
+    /// `brain` is then that checkout.
+    public static func outcome(_ r: UpdateCheck.Runner.Result, where brain: String, pinned: Bool = false)
+        -> (answer: Answer?, error: String?) {
+        switch r {
+        case .launchFailed(let why):
+            return (nil, "Freefall could not start the brain's Python (\(brain)): \(why)")
+        case .timedOut(let t):
+            return (nil, "The brain took more than \(Int(t)) seconds to answer, so it was stopped. Try again in a moment.")
+        case .finished(let status, let out, let err):
+            if let a = parse(out) { return (a, a.ok ? nil : a.error) }
+            if status == 2, err.contains("invalid choice: 'context'") {
+                return (nil, "The brain this app found (\(brain)) is older than the app and has no Context "
+                    + "settings, so nothing was read or saved. Update it: in the Freefall folder, run: make app")
+            }
+            if pinned, err.contains("this app's brain is in") || err.contains("No module named") {
+                return (nil, "This copy of Freefall runs the brain in \(brain), but the Python it found cannot run "
+                    + "that code: it lacks a package or loads another copy of Freefall. In \(brain), run: make app")
+            }
+            let last = err.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
+            if let last {
+                return (nil, "The brain stopped with an error (exit \(status)): \(maskKeys(String(last.prefix(200))))")
+            }
+            return (nil, "The brain's answer could not be read (exit \(status)). Try again in a moment.")
+        }
+    }
+
+    /// Hides anything shaped like a key or token (a long run of letters,
+    /// digits, "-" and "_") in text shown on screen: the brain's error line
+    /// comes from a process that inherits the app's environment.
+    public static func maskKeys(_ text: String) -> String {
+        text.replacingOccurrences(of: #"[A-Za-z0-9_\-]{24,}"#, with: "[hidden]", options: .regularExpression)
+    }
+
+    /// The counter under the editor: "12 / 2000", or that nothing was read.
+    public static func counter(draft: String, answer: Answer, loaded: Bool) -> String {
+        loaded ? "\(draft.count) / \(answer.limits.instructionsChars)" : "Not read yet"
+    }
+
+    /// Save only after the stored settings were read, so a failed read never
+    /// looks like empty instructions that a save would replace.
+    public static func canSave(draft: String, answer: Answer, loaded: Bool, working: Bool) -> Bool {
+        loaded && !working
+            && draft.trimmingCharacters(in: .whitespacesAndNewlines) != answer.prefs.instructions
+            && draft.count <= answer.limits.instructionsChars
+    }
+
+    /// Whether an answer is the brain's real settings: it names its sections
+    /// and read them without a problem (a config error or an unreadable
+    /// context.json answers ok=false with the defaults, which are not what
+    /// is stored).
+    public static func isRead(_ a: Answer) -> Bool { a.ok && !a.sections.isEmpty }
+
+    /// Restore defaults also repairs an unreadable context.json, so it only
+    /// needs a brain that knows the command (it named its sections).
+    public static func canReset(answer: Answer, working: Bool) -> Bool { !working && !answer.sections.isEmpty }
+
     public static let module = ["-m", "freefall.cli", "context", "--json"]
     public static var showArguments: [String] { module + ["show"] }
     public static func sectionArguments(_ key: String, on: Bool) -> [String] {

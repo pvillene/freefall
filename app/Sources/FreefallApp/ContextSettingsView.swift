@@ -10,6 +10,9 @@ final class ContextModel: ObservableObject {
     @Published private(set) var answer = ContextSettings.empty
     @Published private(set) var error: String?
     @Published private(set) var working = false
+    /// True once the brain's stored settings were read. Until then nothing
+    /// can be saved or changed: a failed read is not "no instructions".
+    @Published private(set) var loaded = false
     private let work = DispatchQueue(label: "ai.freefall.context")
     private let appPath: String
 
@@ -25,30 +28,38 @@ final class ContextModel: ObservableObject {
     func set(when: ContextSettings.When, everyN: Int) { run(ContextSettings.whenArguments(when, everyN: everyN)) }
     func reset(done: @escaping (Bool) -> Void = { _ in }) { run(ContextSettings.resetArguments, done: done) }
 
+    func apply(_ got: ContextSettings.Answer?, why: String?) {
+        loaded = false
+        if let got, !got.sections.isEmpty {
+            answer = got
+            if ContextSettings.isRead(got) { loaded = true }
+        }
+        error = why
+        if got?.ok == true && !loaded { error = "Context response contained no sections." }
+    }
+
     private func run(_ arguments: [String], done: @escaping (Bool) -> Void = { _ in }) {
         guard !working else { return }
         guard let cmd = try? BrainLaunch.pythonCommand(
             arguments, install: BrainProcess.readInstall(), bundlePath: appPath,
             uvCandidates: BrainProcess.uvCandidates, exists: { FileManager.default.fileExists(atPath: $0) })
         else {
+            loaded = false
             error = BrainLaunch.notInstalledMessage
             done(false)
             return
         }
         working = true
         let runner = UpdateCheck.Runner(command: cmd)
+        let brain = cmd.source.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path } ?? cmd.executable
         work.async { [weak self] in
-            let got = runner.run(arguments, timeout: 30).flatMap(ContextSettings.parse)
+            let (got, why) = ContextSettings.outcome(runner.execute(arguments, timeout: 30), where: brain,
+                                                     pinned: cmd.source != nil)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.working = false
-                if let got {
-                    self.answer = got
-                    self.error = got.ok ? nil : got.error
-                } else {
-                    self.error = "The brain did not answer. Try again in a moment."
-                }
-                done(got?.ok == true)
+                self.apply(got, why: why)
+                done(self.loaded)
             }
         }
     }
@@ -65,6 +76,7 @@ struct ContextSettingsView: View {
 
     var body: some View {
         Form {
+            if model.loaded {
             Section(header: FormHeader("What the model is sent")) {
                 Text("Each turn, the planner model gets the rules, your request, the screen and the parts below. Turn a part off to leave it out. Leaving a part out never turns a safety check off: the safety check still reads the screen and the app. Changes apply to the next task.")
                     .font(T.callout).foregroundStyle(P.ink2)
@@ -75,7 +87,7 @@ struct ContextSettingsView: View {
                             Text(s.detail).font(T.callout).foregroundStyle(P.ink2)
                         }
                     }
-                    .disabled(model.working)
+                    .disabled(model.working || !model.loaded)
                 }
             }
             instructionsSection
@@ -90,23 +102,33 @@ struct ContextSettingsView: View {
                     }
                 }
             }
+            }
             lastSentSection
             Section {
                 HStack {
                     if let why = model.error { Text(why).font(T.callout).foregroundStyle(.red) }
                     Spacer()
+                    if !model.loaded {
+                        Button("Try again") { model.refresh() }
+                            .disabled(model.working)
+                            .accessibilityHint("Reads the stored context settings again.")
+                    }
                     Button("Restore defaults") {
                         model.reset { ok in if ok { draft = "" } }
                     }
-                    .disabled(model.working)
+                    .disabled(!ContextSettings.canReset(answer: model.answer, working: model.working))
                     .accessibilityHint("Sends every part again and removes your instructions.")
                 }
             }
         }
         .onAppear { model.refresh() }
         .onReceive(model.$answer) { a in
-            // Fill the editor once with what the brain stored.
-            if !draftLoaded, a.sections.count > 0 { draft = a.prefs.instructions; draftLoaded = true }
+            // Fill the editor once with what the brain stored, unless something
+            // was typed while it could not be read: that text is kept.
+            if !draftLoaded, ContextSettings.isRead(a) {
+                if draft.isEmpty { draft = a.prefs.instructions }
+                draftLoaded = true
+            }
         }
     }
 
@@ -115,14 +137,16 @@ struct ContextSettingsView: View {
             Text("Standing preferences for every task, such as the language to answer in or how to name files. They never override the safety rules, and sends, deletes, payments and passwords still ask.")
                 .font(T.callout).foregroundStyle(P.ink2)
             TextEditor(text: $draft).font(T.body).frame(height: 70)
+                .disabled(!model.loaded)  // nothing to edit until the stored text was read
             HStack {
-                Text("\(draft.count) / \(model.answer.limits.instructionsChars)")
+                Text(model.working && !model.loaded ? "Reading…"
+                    : ContextSettings.counter(draft: draft, answer: model.answer, loaded: model.loaded))
                     .font(T.mono.monospacedDigit())
-                    .foregroundStyle(draft.count > model.answer.limits.instructionsChars ? .red : P.ink3)
+                    .foregroundStyle(model.loaded && draft.count > model.answer.limits.instructionsChars ? .red : P.ink3)
                 Spacer()
                 Button("Save") { model.save(instructions: draft) { ok in if ok { draft = model.answer.prefs.instructions } } }
-                    .disabled(model.working || draft.trimmingCharacters(in: .whitespacesAndNewlines) == prefs.instructions
-                        || draft.count > model.answer.limits.instructionsChars)
+                    .disabled(!ContextSettings.canSave(draft: draft, answer: model.answer, loaded: model.loaded,
+                                                       working: model.working))
             }
             Picker("Written into", selection: Binding(
                 get: { prefs.instructionsWhen },
@@ -130,7 +154,7 @@ struct ContextSettingsView: View {
             )) {
                 ForEach(ContextSettings.When.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .disabled(model.working)
+            .disabled(model.working || !model.loaded)
             if prefs.instructionsWhen == .everyNTurns {
                 Stepper(value: Binding(
                     get: { prefs.instructionsEveryN },
@@ -138,7 +162,7 @@ struct ContextSettingsView: View {
                 ), in: model.answer.limits.everyNRange) {
                     HStack { Text("Every"); Spacer(); Text("\(prefs.instructionsEveryN) turns").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
                 }
-                .disabled(model.working)
+                .disabled(model.working || !model.loaded)
             }
         }
     }

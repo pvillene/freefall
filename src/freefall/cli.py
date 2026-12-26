@@ -1803,6 +1803,12 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     return f"brain python: {exe} (Python {platform.python_version()}, {origin})"
 
 
+def source_line(source: str | None = None) -> str:
+    """One startup line naming the folder this brain's code was loaded from:
+    a source build must run its own checkout, never an older editable install."""
+    return f"brain code: {source or Path(__file__).resolve().parent}"
+
+
 def exit_with_app(stdin=None) -> None:
     """Freefall.app keeps our stdin open; when the app goes away (even a crash
     or force quit) stdin closes and the brain it started exits with it, so a
@@ -1830,6 +1836,7 @@ def cmd_serve(args):
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     print(interpreter_line(), flush=True)
+    print(source_line(), flush=True)
     for note in serve_notes(cfg):
         print(f"note: {note}", flush=True)
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
